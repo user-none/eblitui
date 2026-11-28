@@ -83,6 +83,29 @@ type RenderInfoProvider interface {
 	GameFrameCount() uint64
 }
 
+// Progress is what a core is doing during a step it reports. The text
+// is the core's own and is shown as given.
+type Progress struct {
+	Stage  string   // the step in progress; empty when none
+	Detail []string // the step's items in progress, one per line; nil for none
+	Done   int      // the step's items finished
+	Total  int      // the step's items; 0 when the step is not counted
+}
+
+// StatusProvider is an optional interface a core implements to report
+// its status for the UI to show. It groups the core's status reports:
+// a core that implements it implements every method, and returns the
+// zero value from a method for a status it does not report.
+type StatusProvider interface {
+	// StartProgress returns the core's progress while Start runs. It
+	// must be safe to call from any goroutine at any time between
+	// CreateEmulator and Close, including while Start or any other
+	// method runs on another goroutine, and cheap enough to call every
+	// UI frame. Neither the core nor the caller modifies a returned
+	// Detail: the core returns a new slice for each change.
+	StartProgress() Progress
+}
+
 // SaveStater enables save states, rewind, and auto-save.
 type SaveStater interface {
 	// Serialize captures the complete emulator state.

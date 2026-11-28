@@ -77,6 +77,29 @@ goroutine between `RunFrame` calls.
   frames than the emulator runs, so the delta over elapsed time is the
   game's frame rate as distinct from the emulator's.
 
+### StatusProvider (optional)
+
+Lets a core report its status for the UI to show. The UI reads each
+status by calling its method; the core never calls the UI. The
+interface groups the core's status reports: a core that implements it
+implements every method, and returns the zero value from a method for
+a status it does not report. A core moving to a coreif version that
+adds a method must add it, or the core no longer satisfies the
+interface and the UI shows none of its status.
+
+- `StartProgress() Progress` - The core's progress while `Start`
+  runs, for a loading screen. Must be safe to call from any goroutine
+  at any time between `CreateEmulator` and `Close`, including while
+  `Start` or any other method runs on another goroutine, and cheap
+  enough to call every UI frame. Neither the core nor the caller
+  modifies a returned `Detail`: the core returns a new slice for each
+  change. What the
+  core is doing: the step in progress (`Stage`, empty when none), the
+  step's items in progress one per line (`Detail`, nil for none), and
+  the step's items finished and total (`Done`, `Total`; `Total` is 0
+  when the step is not counted). The text is the core's own and is
+  shown as given.
+
 ### SaveStater (optional)
 
 Enables save states, rewind, and auto-save. Implement on the Emulator struct
