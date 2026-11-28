@@ -10,34 +10,34 @@ import (
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/user-none/eblitui/coreif"
+	"github.com/user-none/eblitui/desktop/storage"
 	"github.com/user-none/eblitui/rumble"
 )
 
-// launchedDiscNumber returns the 1-based disc number of the disc being
-// played, from the library entry where the scanner stored the
+// launchedDiscNumber returns the 1-based disc number of the disc at
+// discIndex in the game's library entry g, where the scanner stored the
 // header-reported number. Returns 0 for cartridge systems or when the
 // number cannot be determined.
-func (gm *GameplayManager) launchedDiscNumber() int {
-	g := gm.currentGame
+func (gm *GameplayManager) launchedDiscNumber(g *storage.GameEntry, discIndex int) int {
 	if !gm.systemInfo.Disc || g == nil {
 		return 0
 	}
-	if g.SelectedDisc < 0 || g.SelectedDisc >= len(g.Discs) {
+	if discIndex < 0 || discIndex >= len(g.Discs) {
 		return 0
 	}
-	return g.Discs[g.SelectedDisc].Index + 1
+	return g.Discs[discIndex].Index + 1
 }
 
 // rumbleFile returns the game's .erumble file from the rumble source and
-// its name: the disc-specific <gameID>.disc<n> file for the disc being
-// played when the source has one, else the file shared by all of the
-// game's discs, named gameID. ok is false when the source has neither or
-// there is no source.
-func (gm *GameplayManager) rumbleFile(gameID string) (name string, src []byte, ok bool) {
+// its name: the disc-specific <gameID>.disc<n> file for the disc at
+// discIndex in g when the source has one, else the file shared by all of
+// the game's discs, named gameID. ok is false when the source has neither
+// or there is no source.
+func (gm *GameplayManager) rumbleFile(gameID string, g *storage.GameEntry, discIndex int) (name string, src []byte, ok bool) {
 	if gm.rumbleSource == nil {
 		return "", nil, false
 	}
-	if n := gm.launchedDiscNumber(); n > 0 {
+	if n := gm.launchedDiscNumber(g, discIndex); n > 0 {
 		discID := fmt.Sprintf("%s.disc%d", gameID, n)
 		if src, ok := gm.rumbleSource.GameRumble(discID); ok {
 			return discID, src, true
@@ -50,11 +50,11 @@ func (gm *GameplayManager) rumbleFile(gameID string) (name string, src []byte, o
 }
 
 // loadRumbleRuleset loads and binds a game's .erumble file, returning
-// nil when the game has none. A disc game prefers a disc-specific file
-// over the shared one (see rumbleFile). A file that fails to parse or bind
-// is logged and treated as absent.
-func (gm *GameplayManager) loadRumbleRuleset(gameID string, mem coreif.Memory) *rumble.Engine {
-	name, src, ok := gm.rumbleFile(gameID)
+// nil when the game has none. A disc game prefers a file for the disc at
+// discIndex in g over the shared one (see rumbleFile). A file that fails
+// to parse or bind is logged and treated as absent.
+func (gm *GameplayManager) loadRumbleRuleset(gameID string, g *storage.GameEntry, discIndex int, mem coreif.Memory) *rumble.Engine {
+	name, src, ok := gm.rumbleFile(gameID, g, discIndex)
 	if !ok {
 		return nil
 	}

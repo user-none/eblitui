@@ -18,7 +18,7 @@ func TestLaunchedDiscNumber(t *testing.T) {
 		want     int
 	}{
 		{"cartridge system", false, &storage.GameEntry{Discs: discs}, 0, 0},
-		{"no current game", true, nil, 0, 0},
+		{"no game", true, nil, 0, 0},
 		{"first disc", true, &storage.GameEntry{Discs: discs}, 0, 1},
 		{"second disc", true, &storage.GameEntry{Discs: discs}, 1, 2},
 		{"same-number variant", true, &storage.GameEntry{Discs: discs}, 2, 2},
@@ -30,14 +30,10 @@ func TestLaunchedDiscNumber(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			gm := &GameplayManager{
-				systemInfo:  coreif.SystemInfo{Disc: tt.disc},
-				currentGame: tt.game,
+				systemInfo: coreif.SystemInfo{Disc: tt.disc},
 			}
-			if gm.currentGame != nil {
-				gm.currentGame.SelectedDisc = tt.selected
-			}
-			if got := gm.launchedDiscNumber(); got != tt.want {
-				t.Errorf("launchedDiscNumber() = %d, want %d", got, tt.want)
+			if got := gm.launchedDiscNumber(tt.game, tt.selected); got != tt.want {
+				t.Errorf("launchedDiscNumber(%d) = %d, want %d", tt.selected, got, tt.want)
 			}
 		})
 	}
@@ -53,39 +49,36 @@ func (m mapRumbleSource) GameRumble(name string) ([]byte, bool) {
 }
 
 func TestRumbleFile(t *testing.T) {
-	game := func(selected int) *storage.GameEntry {
-		return &storage.GameEntry{
-			Discs:        []storage.GameDisc{{Index: 0}, {Index: 1}},
-			SelectedDisc: selected,
-		}
+	game := &storage.GameEntry{
+		Discs: []storage.GameDisc{{Index: 0}, {Index: 1}},
 	}
 	both := mapRumbleSource{"T-1219H": "shared", "T-1219H.disc2": "disc2"}
 	discOnly := mapRumbleSource{"T-1219H.disc2": "disc2"}
 	tests := []struct {
-		name     string
-		source   content.RumbleSource
-		disc     bool
-		game     *storage.GameEntry
-		wantName string
-		wantSrc  string
-		wantOK   bool
+		name      string
+		source    content.RumbleSource
+		disc      bool
+		game      *storage.GameEntry
+		discIndex int
+		wantName  string
+		wantSrc   string
+		wantOK    bool
 	}{
-		{"cartridge ignores disc files", both, false, game(1), "T-1219H", "shared", true},
-		{"disc-specific file", both, true, game(1), "T-1219H.disc2", "disc2", true},
-		{"no disc-specific file", both, true, game(0), "T-1219H", "shared", true},
-		{"no current game", both, true, nil, "T-1219H", "shared", true},
-		{"disc-specific file only, other disc", discOnly, true, game(0), "", "", false},
-		{"no file", mapRumbleSource{}, true, game(1), "", "", false},
-		{"no source", nil, true, game(1), "", "", false},
+		{"cartridge ignores disc files", both, false, game, 1, "T-1219H", "shared", true},
+		{"disc-specific file", both, true, game, 1, "T-1219H.disc2", "disc2", true},
+		{"no disc-specific file", both, true, game, 0, "T-1219H", "shared", true},
+		{"no game", both, true, nil, 0, "T-1219H", "shared", true},
+		{"disc-specific file only, other disc", discOnly, true, game, 0, "", "", false},
+		{"no file", mapRumbleSource{}, true, game, 1, "", "", false},
+		{"no source", nil, true, game, 1, "", "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			gm := &GameplayManager{
 				systemInfo:   coreif.SystemInfo{Disc: tt.disc},
-				currentGame:  tt.game,
 				rumbleSource: tt.source,
 			}
-			name, src, ok := gm.rumbleFile("T-1219H")
+			name, src, ok := gm.rumbleFile("T-1219H", tt.game, tt.discIndex)
 			if ok != tt.wantOK || (ok && (name != tt.wantName || string(src) != tt.wantSrc)) {
 				t.Errorf("rumbleFile() = %q, %q, %v, want %q, %q, %v", name, src, ok, tt.wantName, tt.wantSrc, tt.wantOK)
 			}

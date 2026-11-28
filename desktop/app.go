@@ -719,6 +719,7 @@ func (a *App) Update() error {
 	case StateLoading:
 		// Input is not processed while a game loads. ui.Update lays the
 		// screen out and keeps ebitenui's input state current.
+		a.loadingScreen.SetStatus(a.gameplay.LaunchStatus())
 		a.loadingScreen.Update()
 		a.ui.Update()
 		if done, ok := a.gameplay.PollLaunch(); done {

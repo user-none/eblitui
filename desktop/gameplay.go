@@ -228,13 +228,17 @@ func (gm *GameplayManager) GameShaders() []string {
 }
 
 // gameLaunch is a game start in progress. Opening the game's content,
-// starting the emulator and loading the game's achievements can take
-// seconds, so they run on the emulation goroutine while the Ebiten thread
-// keeps drawing. The Ebiten thread fills in what the goroutine needs and
-// starts it. The goroutine prepares the emulator and sends the outcome on
-// result, then waits for the answer on begin before it runs any frame. The
-// goroutine owns emu, disc, romData and achievements until it has sent on
-// result, and the Ebiten thread owns them after.
+// starting the emulator, loading the game's achievements and reading its
+// saved data can take seconds, so they run on the emulation goroutine
+// while the Ebiten thread keeps drawing. The Ebiten thread fills in what
+// the goroutine needs and starts it. The goroutine prepares the emulator
+// and sends the outcome on result, then waits for the answer on begin
+// before it runs any frame. The goroutine owns emu, disc, romData and
+// everything below them until it has sent on result, and the Ebiten
+// thread owns them after. While the goroutine owns the launch, the Ebiten
+// thread reads only the launch's progress: stage and starting, which are
+// atomic, and StartProgress on statusProvider, which the coreif contract
+// makes safe at any time.
 type gameLaunch struct {
 	gameID    string
 	game      *storage.GameEntry // gameplay's own copy of the entry
@@ -243,14 +247,31 @@ type gameLaunch struct {
 	cfg       storage.ConfigData
 	overrides *storage.OverrideSettings
 
+	// statusProvider is emu as a coreif.StatusProvider, or nil when the
+	// core reports no status. Set before the goroutine starts.
+	statusProvider coreif.StatusProvider
+	stage          atomic.Pointer[coreif.Progress] // the launch's own stage; nil before the first
+	starting       atomic.Bool                     // set while emu.Start runs
+
 	emu     coreif.Emulator
 	disc    *romloader.Disc // the open disc, for a disc game
 	romData []byte          // the ROM, for a cartridge game
 
 	achievements bool // the game is loaded in the achievements manager
 
+	framePacer   *framePacer
+	audioPlayer  *AudioPlayer
+	resumeFailed bool           // the resume state was asked for and did not load
+	rumbleEngine *rumble.Engine // nil when the game has no rumble or rumble is off
+	cheatEngine  *CheatEngine   // nil when no cheats are on
+
 	result chan *launchFailure // nil once the emulator is started
 	begin  chan bool           // true to run frames, false to exit
+}
+
+// setStage stores the launch's own stage for the loading screen.
+func (l *gameLaunch) setStage(stage string) {
+	l.stage.Store(&coreif.Progress{Stage: stage})
 }
 
 // launchFailure is why a launch stopped: the message to show and the error
@@ -303,6 +324,7 @@ func (gm *GameplayManager) Launch(gameID string, resume bool, discIndex int) boo
 	}
 
 	l.emu = gm.factory.CreateEmulator()
+	l.statusProvider, _ = l.emu.(coreif.StatusProvider)
 	gm.pending = l
 	gm.emuDone = make(chan struct{})
 	go gm.emulationLoop(l)
@@ -337,9 +359,33 @@ func (gm *GameplayManager) PollLaunch() (done, ok bool) {
 	}
 }
 
+// LaunchStatus returns what the pending launch is doing, for the loading
+// screen: the core's progress while it starts, when the core reports one
+// with a stage, and otherwise the launch's own stage. It is the zero
+// progress when no launch is pending or no stage is stored yet. Called
+// from the Ebiten thread.
+func (gm *GameplayManager) LaunchStatus() coreif.Progress {
+	l := gm.pending
+	if l == nil {
+		return coreif.Progress{}
+	}
+	if l.starting.Load() && l.statusProvider != nil {
+		if p := l.statusProvider.StartProgress(); p.Stage != "" {
+			return p
+		}
+	}
+	if p := l.stage.Load(); p != nil {
+		return *p
+	}
+	return coreif.Progress{}
+}
+
 // releaseLaunch frees what a launch that will not run made. The emulation
 // goroutine must have exited.
 func (gm *GameplayManager) releaseLaunch(l *gameLaunch) {
+	if l.audioPlayer != nil {
+		l.audioPlayer.Close()
+	}
 	// Unloading also drops the emulator a failed achievements load was
 	// given. It does nothing more when no game was loaded.
 	if gm.achievementManager != nil {
@@ -354,9 +400,13 @@ func (gm *GameplayManager) releaseLaunch(l *gameLaunch) {
 }
 
 // prepareLaunch gives the emulator its content, options and BIOS files,
-// starts it, and loads the game's achievements. It runs on the emulation
-// goroutine and touches only the launch, the achievements manager, and
-// values that do not change while the application runs.
+// starts it, loads the game's achievements, opens the audio output, loads
+// the game's saved data, and loads its rumble file and cheats. Each step
+// stores its stage for the loading screen as it begins; a step that is
+// skipped stores none. It runs on the emulation goroutine and touches
+// only the launch, the achievements manager, the save state manager,
+// which nothing else uses while a launch is pending, and values that do
+// not change while the application runs.
 func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 	emu := l.emu
 	cfg := l.cfg
@@ -364,6 +414,7 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 	// Provide content: disc-based systems stream from disk via SetDisc;
 	// cartridge systems load the ROM bytes via SetRom.
 	if gm.systemInfo.Disc {
+		l.setStage("Opening disc")
 		disc, err := romloader.OpenDisc(l.game.Discs[l.discIndex].File)
 		if err != nil {
 			return &launchFailure{"Failed to load disc", err}
@@ -371,6 +422,7 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 		l.disc = disc
 		emu.SetDisc(disc)
 	} else {
+		l.setStage("Loading ROM")
 		data, _, err := romloader.Load(l.game.File, gm.systemInfo.Extensions)
 		if err != nil {
 			return &launchFailure{"Failed to load ROM", err}
@@ -380,11 +432,17 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 	}
 
 	// Apply core options, with the game's overrides of the global settings
+	if len(gm.systemInfo.CoreOptions) > 0 {
+		l.setStage("Applying settings")
+	}
 	for _, opt := range gm.systemInfo.CoreOptions {
 		emu.SetOption(opt.Key, launchCoreOption(opt, cfg.CoreOptions, l.overrides))
 	}
 
 	// Load BIOS files
+	if len(gm.systemInfo.BIOSOptions) > 0 {
+		l.setStage("Loading BIOS")
+	}
 	for _, opt := range gm.systemInfo.BIOSOptions {
 		bc, hasCfg := cfg.BIOS[opt.Key]
 		if !hasCfg || bc.Active == "" {
@@ -438,15 +496,69 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 
 	// Starting the emulator and loading the game's achievements can be the
 	// longest steps, so each is skipped when the launch is no longer wanted.
+	// While the emulator starts, the loading screen shows the core's own
+	// progress when the core reports one.
 	if l.stopRequested() {
 		return &launchFailure{message: "Launch stopped"}
 	}
+	l.setStage("Starting")
+	l.starting.Store(true)
 	emu.Start()
+	l.starting.Store(false)
 
 	if l.stopRequested() {
 		return &launchFailure{message: "Launch stopped"}
 	}
 	l.achievements = gm.loadAchievements(l)
+
+	if l.stopRequested() {
+		return &launchFailure{message: "Launch stopped"}
+	}
+	gm.saveStateManager.SetGame(l.gameID)
+
+	// The emulation loop is paced by the framePacer (an absolute-deadline
+	// timer locked to the audio ring fill), not by audio drain. The pacer
+	// owns the rate-derived ring/frame sizing; the audio player just outputs.
+	// When muted, volume is set to 0 (silent output, loop still paced). If no
+	// audio device is available, NewAudioPlayer falls back to a timer-driven
+	// drain so the ring still empties. The first player in the process opens
+	// the audio device and waits until it is ready.
+	l.setStage("Opening audio device")
+	volume := cfg.Audio.Volume
+	if cfg.Audio.Muted {
+		volume = 0
+	}
+	l.framePacer = newFramePacer(audioSampleRate, emu.GetTiming().FPS)
+	l.audioPlayer = NewAudioPlayer(volume, l.framePacer.RingCapacity(), l.framePacer.FrameBytes())
+
+	// Load SRAM if exists, before the resume state
+	if bs, ok := emu.(coreif.BatterySaver); ok {
+		l.setStage("Loading save data")
+		if err := gm.saveStateManager.LoadSRAM(bs); err != nil {
+			log.Printf("Failed to load SRAM: %v", err)
+		}
+	}
+
+	// Load resume state if requested
+	if ss, ok := emu.(coreif.SaveStater); ok && l.resume {
+		l.setStage("Loading resume state")
+		if err := gm.saveStateManager.LoadResume(ss); err != nil {
+			l.resumeFailed = true
+		}
+	}
+
+	// Rumble when any assigned controller profile has a non-zero rumble
+	// intensity, and cheats, both need the emulator's memory
+	if mem, ok := emu.(coreif.Memory); ok {
+		if cfg.Input.RumbleEnabled() {
+			l.setStage("Loading rumble")
+			l.rumbleEngine = gm.loadRumbleRuleset(l.gameID, l.game, l.discIndex, mem)
+		}
+		if gm.cheatSystem != 0 {
+			l.setStage("Loading cheats")
+			l.cheatEngine = gm.loadCheatEngine(l.gameID)
+		}
+	}
 	return nil
 }
 
@@ -471,6 +583,7 @@ func (gm *GameplayManager) loadAchievements(l *gameLaunch) bool {
 	if am == nil || !am.IsEnabled() || !am.IsLoggedIn() {
 		return false
 	}
+	l.setStage("Loading achievements")
 
 	// The screenshot is taken from the final drawn frame, so it carries
 	// the unlock notification.
@@ -502,19 +615,18 @@ func (gm *GameplayManager) loadAchievements(l *gameLaunch) bool {
 	return true
 }
 
-// finishLaunch takes over the started emulator of a launch, sets up what
-// runs the game around it, and lets the emulation goroutine begin running
-// frames. It runs on the Ebiten thread.
+// finishLaunch takes over the started emulator of a launch and what the
+// launch made around it, sets up the rest of what runs the game, and lets
+// the emulation goroutine begin running frames. It runs on the Ebiten
+// thread.
 func (gm *GameplayManager) finishLaunch(l *gameLaunch) {
 	emu := l.emu
 	game := l.game
 	gameID := l.gameID
 	cfg := l.cfg
-	resume := l.resume
 
 	gm.emulator = emu
 	gm.currentGame = game
-	gm.saveStateManager.SetGame(gameID)
 	gm.disc = l.disc
 	if gm.systemInfo.Disc {
 		// Persist the chosen disc so it is remembered next launch.
@@ -541,31 +653,14 @@ func (gm *GameplayManager) finishLaunch(l *gameLaunch) {
 	gm.sharedFramebuffer = NewSharedFramebuffer(gm.systemInfo.ScreenWidth, gm.systemInfo.ScreenHeight)
 	gm.emuControl = NewEmuControl()
 
-	// The emulation loop is paced by the framePacer (an absolute-deadline
-	// timer locked to the audio ring fill), not by audio drain. The pacer
-	// owns the rate-derived ring/frame sizing; the audio player just outputs.
-	// When muted, volume is set to 0 (silent output, loop still paced). If no
-	// audio device is available, NewAudioPlayer falls back to a timer-driven
-	// drain so the ring still empties.
-	volume := cfg.Audio.Volume
-	if cfg.Audio.Muted {
-		volume = 0
-	}
-	gm.framePacer = newFramePacer(audioSampleRate, emu.GetTiming().FPS)
-	gm.audioPlayer = NewAudioPlayer(volume, gm.framePacer.RingCapacity(), gm.framePacer.FrameBytes())
-
-	// Load SRAM if exists
-	if gm.batterySaver != nil {
-		if err := gm.saveStateManager.LoadSRAM(gm.batterySaver); err != nil {
-			log.Printf("Failed to load SRAM: %v", err)
-		}
-	}
-
-	// Load resume state if requested
-	if resume && gm.saveStater != nil {
-		if err := gm.saveStateManager.LoadResume(gm.saveStater); err != nil {
-			gm.notification.ShowShort("Failed to resume, starting fresh")
-		}
+	// The pacer, audio output, rumble and cheats the launch made, with the
+	// saved data already loaded into the emulator
+	gm.framePacer = l.framePacer
+	gm.audioPlayer = l.audioPlayer
+	gm.rumbleEngine = l.rumbleEngine
+	gm.cheatEngine = l.cheatEngine
+	if l.resumeFailed {
+		gm.notification.ShowShort("Failed to resume, starting fresh")
 	}
 
 	// Update library entry
@@ -590,17 +685,6 @@ func (gm *GameplayManager) finishLaunch(l *gameLaunch) {
 	// Initialize the overlay for the achievements loaded with the game
 	if l.achievements {
 		gm.achievementOverlay.InitForGame()
-	}
-
-	// Initialize rumble if any assigned controller profile has a non-zero
-	// rumble intensity and the emulator exposes memory.
-	if cfg.Input.RumbleEnabled() && gm.memoryInspector != nil {
-		gm.rumbleEngine = gm.loadRumbleRuleset(game.GameID, gm.memoryInspector)
-	}
-
-	// Load the game's enabled cheats when the emulator exposes memory
-	if gm.memoryInspector != nil {
-		gm.cheatEngine = gm.loadCheatEngine(game.GameID)
 	}
 
 	// Let the emulation goroutine run frames
@@ -751,7 +835,7 @@ func (gm *GameplayManager) emulationLoop(l *gameLaunch) {
 }
 
 // Update handles the gameplay update loop. Returns true if pause menu was opened.
-// This runs on the Ebiten thread — it polls input and manages UI state.
+// This runs on the Ebiten thread - it polls input and manages UI state.
 // The emulator itself runs on a separate goroutine.
 func (gm *GameplayManager) Update() (pauseMenuOpened bool, err error) {
 	if gm.emulator == nil {
@@ -856,7 +940,7 @@ func (gm *GameplayManager) Update() (pauseMenuOpened bool, err error) {
 			items := rewindItemsForHoldDuration(holdDuration)
 			if items > 0 {
 				if !gm.rewindBuffer.IsRewinding() {
-					// Pause goroutine for rewind — we access emulator directly
+					// Pause goroutine for rewind - we access emulator directly
 					gm.emuControl.RequestPause()
 					gm.rewindBuffer.SetRewinding(true)
 					gm.audioPlayer.ClearQueue()
@@ -883,7 +967,7 @@ func (gm *GameplayManager) Update() (pauseMenuOpened bool, err error) {
 	// Handle save state keys (pauses goroutine as needed)
 	gm.handleSaveStateKeys()
 
-	// Check for cached auto-save state from emu goroutine → write to disk
+	// Check for cached auto-save state from emu goroutine -> write to disk
 	gm.autoSaveStateMu.Lock()
 	if gm.autoSaveReady && !gm.autoSaving.Load() {
 		state := gm.autoSaveState
@@ -1092,7 +1176,7 @@ func (gm *GameplayManager) pollInputToShared() {
 	gm.sharedInput.Set(1, p2)
 }
 
-// handleTurboKey checks F4 to cycle turbo speed: Off → 2x → 3x → Off.
+// handleTurboKey checks F4 to cycle turbo speed: Off -> 2x -> 3x -> Off.
 func (gm *GameplayManager) handleTurboKey() {
 	if inpututil.IsKeyJustPressed(ebiten.KeyF4) {
 		multiplier := gm.turboState.CycleMultiplier()
@@ -1131,7 +1215,7 @@ func (gm *GameplayManager) handleSaveStateKeys() {
 		gm.emuControl.RequestResume()
 	}
 
-	// F2 - Next slot (Shift+F2 - Previous slot) — no pause needed
+	// F2 - Next slot (Shift+F2 - Previous slot) - no pause needed
 	if inpututil.IsKeyJustPressed(ebiten.KeyF2) {
 		if ebiten.IsKeyPressed(ebiten.KeyShift) {
 			gm.saveStateManager.PreviousSlot()
@@ -1174,7 +1258,7 @@ func (gm *GameplayManager) triggerAutoSave() {
 
 	var state []byte
 	if gm.emuControl != nil && gm.emuControl.IsPaused() && gm.saveStater != nil {
-		// Goroutine is paused — safe to serialize fresh and save SRAM
+		// Goroutine is paused - safe to serialize fresh and save SRAM
 		var err error
 		state, err = gm.saveStater.Serialize()
 		if err != nil {
@@ -1188,7 +1272,7 @@ func (gm *GameplayManager) triggerAutoSave() {
 			}
 		}
 	} else {
-		// Use cached state from emu goroutine (no SRAM save — goroutine running)
+		// Use cached state from emu goroutine (no SRAM save - goroutine running)
 		gm.autoSaveStateMu.Lock()
 		state = gm.autoSaveState
 		gm.autoSaveStateMu.Unlock()
