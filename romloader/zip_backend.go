@@ -160,6 +160,11 @@ func openZipCue(file string, lazy bool) (_ discBackend, err error) {
 
 	dec := &zipDecoder{}
 	var deflated []*zipEntry
+	// track1 is the bin of track 1, the first bin the sheet opens, when it
+	// is deflated. The disc starts there, so its first regions are the
+	// likeliest to be read first.
+	var track1 *zipEntry
+	opened := false
 	var total int64
 	dir := path.Dir(cueName)
 	bc, err := buildBinCue(sheet, func(name string) (*binFile, error) {
@@ -179,7 +184,11 @@ func openZipCue(file string, lazy bool) (_ discBackend, err error) {
 		if e != nil {
 			e.name, e.dec = name, dec
 			deflated = append(deflated, e)
+			if !opened {
+				track1 = e
+			}
 		}
+		opened = true
 		return bin, nil
 	})
 	if err != nil {
@@ -188,7 +197,7 @@ func openZipCue(file string, lazy bool) (_ discBackend, err error) {
 
 	// The sheet and the bin sizes are valid.
 	if !lazy {
-		if err := indexZipEntries(deflated); err != nil {
+		if err := indexZipEntries(deflated, track1); err != nil {
 			bc.Close()
 			return nil, err
 		}
@@ -222,11 +231,16 @@ func zipIndexWorkers(order []*zipEntry, cpus int) int {
 // state and need no locking. The largest entries start first because the
 // longest one bounds the total time. All workers have finished when it
 // returns.
-func indexZipEntries(entries []*zipEntry) error {
+//
+// The worker indexing first, when it is not nil, keeps the decoded data of
+// its first regions. They are put in the shared cache once every worker has
+// finished, so the cache is only ever touched by one goroutine.
+func indexZipEntries(entries []*zipEntry, first *zipEntry) error {
 	order := slices.Clone(entries)
 	slices.SortStableFunc(order, func(a, b *zipEntry) int { return cmp.Compare(b.size, a.size) })
 
 	errs := make([]error, len(order))
+	var kept [][]byte
 	var next atomic.Int64
 	var failed atomic.Bool
 	var wg sync.WaitGroup
@@ -238,9 +252,18 @@ func indexZipEntries(entries []*zipEntry) error {
 				if i >= len(order) {
 					return
 				}
-				errs[i] = order[i].buildIndex(&inf)
-				if errs[i] != nil {
+				keep := 0
+				if order[i] == first {
+					keep = zipCacheSlots
+				}
+				data, err := order[i].buildIndex(&inf, keep)
+				if err != nil {
+					errs[i] = err
 					failed.Store(true)
+					continue
+				}
+				if keep > 0 {
+					kept = data
 				}
 			}
 		})
@@ -251,6 +274,9 @@ func indexZipEntries(entries []*zipEntry) error {
 		if err != nil {
 			return fmt.Errorf("zip: track file %q: %w", order[i].name, err)
 		}
+	}
+	if first != nil {
+		first.dec.prefill(first, kept)
 	}
 	return nil
 }

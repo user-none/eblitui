@@ -469,6 +469,123 @@ func testZipCacheEviction(t *testing.T, d *Disc, bin []byte) {
 	}
 }
 
+// checkZipPrefill checks that the cache of d holds exactly the first want
+// regions of the bin named name, which holds bin, and nothing else.
+func checkZipPrefill(t *testing.T, d *Disc, name string, bin []byte, want int) {
+	t.Helper()
+	zb := d.backend.(*zipCueBackend)
+	e := zb.bins[name].r.(*zipEntry)
+	found := 0
+	for s, c := range e.dec.cache {
+		if c.entry == nil {
+			continue
+		}
+		if c.entry != e || c.index >= want {
+			t.Fatalf("cache slot %d holds region %d of %q, want the first %d regions of %q", s, c.index, c.entry.name, want, name)
+		}
+		start := e.ckpts[c.index].out
+		end := e.size
+		if c.index+1 < len(e.ckpts) {
+			end = e.ckpts[c.index+1].out
+		}
+		if !bytes.Equal(c.data, bin[start:end]) {
+			t.Fatalf("cache slot %d differs from region %d of %q", s, c.index, name)
+		}
+		found++
+	}
+	if found != want {
+		t.Fatalf("cache holds %d regions of %q, want %d", found, name, want)
+	}
+}
+
+// TestOpenDisc_ZipPrefillsTrack1 tests that a zip indexed at open keeps the
+// first regions of track 1's bin in the cache, whatever its size relative to
+// the other bins, keeps nothing when that bin is stored, and that reads of
+// those regions use the cached data. A lazy open keeps nothing.
+func TestOpenDisc_ZipPrefillsTrack1(t *testing.T) {
+	cue := "FILE \"a.bin\" BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\n" +
+		"FILE \"b.bin\" BINARY\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n"
+	open := func(t *testing.T, a, b []byte, aMethod uint16) *Disc {
+		t.Helper()
+		d, err := OpenDisc(writeTestZip(t, []zipTestEntry{
+			{name: "game.cue", data: []byte(cue), method: zip.Deflate},
+			{name: "a.bin", data: a, method: aMethod},
+			{name: "b.bin", data: b, method: zip.Deflate},
+		}))
+		if err != nil {
+			t.Fatalf("OpenDisc: %v", err)
+		}
+		t.Cleanup(func() { d.Close() })
+		return d
+	}
+
+	t.Run("fewer regions than slots", func(t *testing.T) {
+		a := testMixedData(2400*cueSectorBytes, 90)
+		d := open(t, a, testRandomData(300*cueSectorBytes, 91), zip.Deflate)
+		e := d.backend.(*zipCueBackend).bins["a.bin"].r.(*zipEntry)
+		if len(e.ckpts) < 3 || len(e.ckpts) >= zipCacheSlots {
+			t.Fatalf("bin has %d regions, the test needs several and fewer than %d", len(e.ckpts), zipCacheSlots)
+		}
+		checkZipPrefill(t, d, "a.bin", a, len(e.ckpts))
+	})
+
+	t.Run("more regions than slots", func(t *testing.T) {
+		a := testMixedData(9200*cueSectorBytes, 92)
+		d := open(t, a, testRandomData(300*cueSectorBytes, 93), zip.Deflate)
+		e := d.backend.(*zipCueBackend).bins["a.bin"].r.(*zipEntry)
+		if len(e.ckpts) <= zipCacheSlots {
+			t.Fatalf("bin has %d regions, the test needs more than %d", len(e.ckpts), zipCacheSlots)
+		}
+		checkZipPrefill(t, d, "a.bin", a, zipCacheSlots)
+
+		// Reads in the kept regions are served from the cache: the slots
+		// and their buffers are unchanged.
+		before := e.dec.cache
+		last := int(e.ckpts[zipCacheSlots].out/cueSectorBytes) - 1
+		for _, lba := range []int{0, 1, 16, last / 2, last} {
+			sector, err := d.ReadSector(lba)
+			if err != nil {
+				t.Fatalf("ReadSector(%d): %v", lba, err)
+			}
+			if !bytes.Equal(sector, a[lba*cueSectorBytes:(lba+1)*cueSectorBytes]) {
+				t.Fatalf("sector %d differs from the bin", lba)
+			}
+		}
+		for s := range before {
+			if e.dec.cache[s].entry != before[s].entry || e.dec.cache[s].index != before[s].index ||
+				&e.dec.cache[s].data[0] != &before[s].data[0] {
+				t.Fatalf("cache slot %d changed on a read of a kept region", s)
+			}
+		}
+	})
+
+	t.Run("track 1 smaller than track 2", func(t *testing.T) {
+		a := testMixedData(600*cueSectorBytes, 94)
+		d := open(t, a, testMixedData(2400*cueSectorBytes, 95), zip.Deflate)
+		e := d.backend.(*zipCueBackend).bins["a.bin"].r.(*zipEntry)
+		checkZipPrefill(t, d, "a.bin", a, len(e.ckpts))
+	})
+
+	t.Run("track 1 stored", func(t *testing.T) {
+		d := open(t, testMixedData(600*cueSectorBytes, 96), testMixedData(2400*cueSectorBytes, 97), zip.Store)
+		b := d.backend.(*zipCueBackend).bins["b.bin"].r.(*zipEntry)
+		checkZipPrefill(t, d, "b.bin", nil, 0)
+		if !b.indexed {
+			t.Fatal("bin b was not indexed at open")
+		}
+	})
+
+	t.Run("lazy", func(t *testing.T) {
+		path, _ := testLazyZip(t)
+		d, err := OpenDiscLazy(path)
+		if err != nil {
+			t.Fatalf("OpenDiscLazy: %v", err)
+		}
+		defer d.Close()
+		checkZipPrefill(t, d, "a.bin", nil, 0)
+	})
+}
+
 // TestOpenDisc_ZipCueInDirectory tests that bin names resolve against the
 // cue sheet's directory inside the zip.
 func TestOpenDisc_ZipCueInDirectory(t *testing.T) {

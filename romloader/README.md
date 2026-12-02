@@ -156,8 +156,9 @@ single `INDEX 01` per track from the pregap. A cue sheet supplies the real
   decode from the nearest restart point, and recently decoded regions are
   cached. The image is never held in memory as a whole.
 - `OpenDisc` indexes every deflated track file before it returns, so opening a
-  ZIP takes longer than the other formats. `OpenDiscLazy` indexes each one as
-  far as reads reach.
+  ZIP takes longer than the other formats. It also keeps the first decoded
+  regions of track 1's file in the cache, since reads usually start there.
+  `OpenDiscLazy` indexes each one as far as reads reach.
 - A deflated track file is checked against the size and CRC-32 in the ZIP
   directory when its index reaches its end: at open for `OpenDisc`, and when a
   read reaches the end of the file for `OpenDiscLazy`.

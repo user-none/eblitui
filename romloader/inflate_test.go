@@ -398,7 +398,7 @@ func BenchmarkZipIndex(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := e.buildIndex(&inf); err != nil {
+		if _, err := e.buildIndex(&inf, 0); err != nil {
 			b.Fatalf("buildIndex: %v", err)
 		}
 	}

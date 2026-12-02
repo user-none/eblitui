@@ -131,19 +131,42 @@ func (e *zipEntry) extend(inf *inflater, data []byte, keep bool) ([]byte, error)
 	return data, nil
 }
 
-// buildIndex indexes the whole entry from the start with inf. It touches
-// nothing shared with other entries. Its errors do not name the entry, which
-// is left to the caller.
-func (e *zipEntry) buildIndex(inf *inflater) error {
+// buildIndex indexes the whole entry from the start with inf, and returns the
+// decoded data of its first keep regions, one slice per region in order. It
+// touches nothing shared with other entries. Its errors do not name the
+// entry, which is left to the caller.
+func (e *zipEntry) buildIndex(inf *inflater, keep int) ([][]byte, error) {
 	e.ckpts = []zipCheckpoint{{}}
 	e.indexed = false
 	e.sum = 0
+	var kept [][]byte
 	for !e.indexed {
-		if _, err := e.extend(inf, nil, false); err != nil {
-			return err
+		var data []byte
+		var err error
+		save := len(kept) < keep
+		if save {
+			data = make([]byte, 0, zipChunkMax)
+		}
+		data, err = e.extend(inf, data, save)
+		if err != nil {
+			return nil, err
+		}
+		if save {
+			kept = append(kept, data)
 		}
 	}
-	return nil
+	return kept, nil
+}
+
+// prefill puts the decoded data of the first regions of e in the cache,
+// regions[i] holding region i. Region 0 is the oldest, as it is after reads
+// that run through the regions in order. It expects an empty cache. Regions
+// past the number of slots are dropped.
+func (d *zipDecoder) prefill(e *zipEntry, regions [][]byte) {
+	for i, data := range regions[:min(len(regions), zipCacheSlots)] {
+		d.age++
+		d.cache[i] = zipChunk{entry: e, index: i, data: data, age: d.age}
+	}
 }
 
 // ReadAt reads the uncompressed data at off.
