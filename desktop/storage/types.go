@@ -279,7 +279,7 @@ type ScanDirectory struct {
 // identity, file locations, and user data. Descriptive metadata such as
 // the title comes from the core's metadata provider, not the library.
 type GameEntry struct {
-	GameID          string `json:"gameId"`              // Library key: CRC32 hex for cartridges, product number for discs
+	GameID          string `json:"gameId"`              // Library key: product number for discs and for cartridges whose core identifies them, else CRC32 hex
 	File            string `json:"file,omitempty"`      // Cartridge ROM/archive path; disc games leave this empty and use Discs
 	ConsoleID       int    `json:"consoleID,omitempty"` // RetroAchievements console ID; 0 = use system default
 	Favorite        bool   `json:"favorite"`            // User marked as favorite

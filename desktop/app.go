@@ -160,6 +160,14 @@ func discIdentifier(f coreif.CoreFactory) coreif.DiscIdentifier {
 	return d
 }
 
+// cartridgeIdentifier returns the factory's CartridgeIdentifier if it
+// implements one, or nil. Used so the scanner can key cartridge games by
+// product number.
+func cartridgeIdentifier(f coreif.CoreFactory) coreif.CartridgeIdentifier {
+	c, _ := f.(coreif.CartridgeIdentifier)
+	return c
+}
+
 // supportsMemory reports whether the core's emulator implements
 // coreif.Memory. Memory is an emulator interface, so a temporary emulator
 // is created to check it and closed without being started.
@@ -498,6 +506,7 @@ func (a *App) newScanManager() *ScanManager {
 		a.emu.RetroAchievementsConsoleID,
 		a.systemInfo.Disc,
 		discIdentifier(a.factory),
+		cartridgeIdentifier(a.factory),
 		a.scanSources,
 		nil, // onProgress: the scan screen updates its widgets in place
 		func(msg string) { // onComplete

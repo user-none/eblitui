@@ -82,7 +82,7 @@ func TestResolveArtworkDownloadsMissingAndChanged(t *testing.T) {
 	priv, pub := newSigningKey(t)
 	srv := artworkServer(t, priv, front, back)
 
-	s := NewScanner(nil, nil, nil, nil, 0, true, nil, Sources{ArtworkURL: srv.URL + "/", ArtworkKeys: []string{pub}})
+	s := NewScanner(nil, nil, nil, nil, 0, true, nil, nil, Sources{ArtworkURL: srv.URL + "/", ArtworkKeys: []string{pub}})
 	s.games["T-1"] = &storage.GameEntry{GameID: "T-1"}
 	s.games["T-2"] = &storage.GameEntry{GameID: "T-2"}
 
@@ -174,7 +174,7 @@ func TestResolveArtworkDownloadLevel(t *testing.T) {
 			priv, pub := newSigningKey(t)
 			srv, locals := allTypesServer(t, priv)
 
-			s := NewScanner(nil, nil, nil, nil, 0, true, nil, Sources{ArtworkURL: srv.URL + "/", ArtworkKeys: []string{pub}, ArtworkDownload: tc.level})
+			s := NewScanner(nil, nil, nil, nil, 0, true, nil, nil, Sources{ArtworkURL: srv.URL + "/", ArtworkKeys: []string{pub}, ArtworkDownload: tc.level})
 			s.games["T-1"] = &storage.GameEntry{GameID: "T-1"}
 			jobs := s.resolveArtwork()
 			if len(jobs) != len(tc.want) {
@@ -218,7 +218,7 @@ func TestResolveArtworkKeepsOtherFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := NewScanner(nil, nil, nil, nil, 0, true, nil, Sources{ArtworkURL: srv.URL + "/", ArtworkKeys: []string{pub}, ArtworkDownload: storage.ArtworkDownloadFront})
+	s := NewScanner(nil, nil, nil, nil, 0, true, nil, nil, Sources{ArtworkURL: srv.URL + "/", ArtworkKeys: []string{pub}, ArtworkDownload: storage.ArtworkDownloadFront})
 	s.games["T-1"] = &storage.GameEntry{GameID: "T-1"}
 	s.downloadAssets(s.resolveArtwork(), ScanPhaseArtwork, "")
 	for _, n := range kept {
@@ -236,7 +236,7 @@ func TestResolveArtworkIndexFailure(t *testing.T) {
 	_, pub := newSigningKey(t)
 	srv := tlsServer(t, http.NotFoundHandler())
 
-	s := NewScanner(nil, nil, nil, nil, 0, true, nil, Sources{ArtworkURL: srv.URL + "/", ArtworkKeys: []string{pub}})
+	s := NewScanner(nil, nil, nil, nil, 0, true, nil, nil, Sources{ArtworkURL: srv.URL + "/", ArtworkKeys: []string{pub}})
 	s.games["T-1"] = &storage.GameEntry{GameID: "T-1"}
 
 	if jobs := s.resolveArtwork(); len(jobs) != 0 {
@@ -258,7 +258,7 @@ func TestResolveArtworkNoneSkipsIndex(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 
-	s := NewScanner(nil, nil, nil, nil, 0, true, nil, Sources{ArtworkURL: srv.URL + "/", ArtworkKeys: []string{pub}, ArtworkDownload: storage.ArtworkDownloadNone})
+	s := NewScanner(nil, nil, nil, nil, 0, true, nil, nil, Sources{ArtworkURL: srv.URL + "/", ArtworkKeys: []string{pub}, ArtworkDownload: storage.ArtworkDownloadNone})
 	s.games["T-1"] = &storage.GameEntry{GameID: "T-1"}
 	if jobs := s.resolveArtwork(); len(jobs) != 0 {
 		t.Errorf("jobs = %d, want none", len(jobs))
@@ -275,7 +275,7 @@ func TestResolveArtworkRequiresTrustedSignature(t *testing.T) {
 	srv := artworkServer(t, signer, []byte("front image"), []byte("back image"))
 
 	for name, keys := range map[string][]string{"untrusted signer": {trusted}, "no keys": nil} {
-		s := NewScanner(nil, nil, nil, nil, 0, true, nil, Sources{ArtworkURL: srv.URL + "/", ArtworkKeys: keys})
+		s := NewScanner(nil, nil, nil, nil, 0, true, nil, nil, Sources{ArtworkURL: srv.URL + "/", ArtworkKeys: keys})
 		s.games["T-1"] = &storage.GameEntry{GameID: "T-1"}
 		if jobs := s.resolveArtwork(); len(jobs) != 0 {
 			t.Errorf("%s: jobs = %d, want none", name, len(jobs))
@@ -284,7 +284,7 @@ func TestResolveArtworkRequiresTrustedSignature(t *testing.T) {
 }
 
 func TestDownloadFailureNotReported(t *testing.T) {
-	s := NewScanner(nil, nil, nil, nil, 0, true, nil, Sources{})
+	s := NewScanner(nil, nil, nil, nil, 0, true, nil, nil, Sources{})
 	s.downloadAssets([]resolvedJob{{download: func() error { return fmt.Errorf("boom") }}}, ScanPhaseArtwork, "")
 
 	if errs := s.getErrors(); len(errs) != 0 {

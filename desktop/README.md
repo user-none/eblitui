@@ -71,8 +71,9 @@ The app is a state machine that transitions between screens:
 
 ### Game Library
 
-- Scan directories for ROMs, keyed by CRC32 for cartridges and the disc's
-  product number for disc games
+- Scan directories for ROMs, keyed by the product number for disc games
+    and cartridges if they have product numbers. Otherwise, cartridges by
+    CRC32.
 - Game metadata (title, region, developer, and more) from the emulator's
   `Metadata` source, looked up when shown; the library stores none of it,
   and a game without metadata shows its file name

@@ -159,7 +159,7 @@ func TestNewScanner(t *testing.T) {
 		"aabbccdd": {GameID: "aabbccdd", Favorite: true},
 	}
 
-	s := NewScanner(dirs, excluded, existing, []string{".sms"}, 0, false, nil, Sources{})
+	s := NewScanner(dirs, excluded, existing, []string{".sms"}, 0, false, nil, nil, Sources{})
 
 	if len(s.directories) != 2 {
 		t.Errorf("expected 2 directories, got %d", len(s.directories))
@@ -273,7 +273,7 @@ func TestScanDirectoryWithExclusions(t *testing.T) {
 }
 
 func TestScannerCancellation(t *testing.T) {
-	s := NewScanner(nil, nil, nil, nil, 0, false, nil, Sources{})
+	s := NewScanner(nil, nil, nil, nil, 0, false, nil, nil, Sources{})
 
 	if s.isCancelled() {
 		t.Error("new scanner should not be cancelled")
@@ -289,7 +289,7 @@ func TestScannerCancellation(t *testing.T) {
 }
 
 func TestScannerGamesCount(t *testing.T) {
-	s := NewScanner(nil, nil, nil, nil, 0, false, nil, Sources{})
+	s := NewScanner(nil, nil, nil, nil, 0, false, nil, nil, Sources{})
 
 	if s.gamesCount() != 0 {
 		t.Errorf("expected 0 games, got %d", s.gamesCount())
@@ -302,7 +302,7 @@ func TestScannerGamesCount(t *testing.T) {
 }
 
 func TestNewScannerDefaultConsoleID(t *testing.T) {
-	s := NewScanner(nil, nil, nil, nil, 42, false, nil, Sources{})
+	s := NewScanner(nil, nil, nil, nil, 42, false, nil, nil, Sources{})
 	if s.defaultConsoleID != 42 {
 		t.Errorf("expected defaultConsoleID 42, got %d", s.defaultConsoleID)
 	}
@@ -333,7 +333,7 @@ func TestProcessCartridgeUsesExistingEntry(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			existing := map[string]*storage.GameEntry{key: tt.existing}
-			s := NewScanner(nil, nil, existing, []string{".sms"}, 0, false, nil, Sources{})
+			s := NewScanner(nil, nil, existing, []string{".sms"}, 0, false, nil, nil, Sources{})
 			s.processCartridge(path)
 
 			got := s.Games()[key]
@@ -351,6 +351,64 @@ func TestProcessCartridgeUsesExistingEntry(t *testing.T) {
 			}
 			if !tt.keepAdded && got.Added < start {
 				t.Errorf("Added = %d, want the scan time (>= %d)", got.Added, start)
+			}
+		})
+	}
+}
+
+// testCartridgeIdentifier reads a product number from the start of a ROM,
+// standing in for a core's own header layout. A ROM shorter than 8 bytes
+// cannot be read.
+type testCartridgeIdentifier struct{}
+
+func (testCartridgeIdentifier) CartridgeInfo(rom []byte) (coreif.CartridgeInfo, bool) {
+	if len(rom) < 8 {
+		return coreif.CartridgeInfo{}, false
+	}
+	return coreif.CartridgeInfo{ProductNumber: string(rom[:8])}, true
+}
+
+// TestProcessCartridgeIdentifier tests that a core with a cartridge
+// identifier keys cartridges by the cleaned product number, and that a
+// cartridge without a usable product number is not added.
+func TestProcessCartridgeIdentifier(t *testing.T) {
+	dir := t.TempDir()
+	tests := []struct {
+		name string
+		rom  []byte
+		key  string
+	}{
+		{"product number", []byte("T-25046 rest of rom"), "T-25046 "},
+		{"path separators removed", []byte("T-1/2\\34 rest of rom"), "T-1234"},
+		{"too short to read", []byte("short"), ""},
+		{"traversal name", []byte("..\x00\x00\x00\x00\x00\x00 rest"), ""},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(dir, fmt.Sprintf("game%d.md", i))
+			if err := os.WriteFile(path, tt.rom, 0o644); err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+			s := NewScanner(nil, nil, nil, []string{".md"}, 0, false, nil, testCartridgeIdentifier{}, Sources{})
+			s.processCartridge(path)
+
+			games := s.Games()
+			crc := fmt.Sprintf("%08x", crc32.ChecksumIEEE(tt.rom))
+			if games[crc] != nil {
+				t.Errorf("cartridge keyed by CRC32 %s, want product number", crc)
+			}
+			if tt.key == "" {
+				if len(games) != 0 {
+					t.Errorf("expected no game, got %v", games)
+				}
+				return
+			}
+			got := games[tt.key]
+			if got == nil {
+				t.Fatalf("game %q not found, got %v", tt.key, games)
+			}
+			if got.GameID != tt.key || got.File != path {
+				t.Errorf("entry = %+v, want GameID %q File %q", got, tt.key, path)
 			}
 		})
 	}
@@ -432,7 +490,7 @@ func TestProcessDiscFormats(t *testing.T) {
 
 	for _, path := range []string{cuePath, zipPath} {
 		t.Run(filepath.Ext(path), func(t *testing.T) {
-			s := NewScanner(nil, nil, nil, nil, 0, true, testDiscIdentifier{}, Sources{})
+			s := NewScanner(nil, nil, nil, nil, 0, true, testDiscIdentifier{}, nil, Sources{})
 			s.processROM(otherPath)
 			s.processROM(path)
 

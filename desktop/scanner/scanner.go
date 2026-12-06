@@ -68,6 +68,11 @@ type Scanner struct {
 	disc   bool
 	discID coreif.DiscIdentifier
 
+	// Cartridge systems whose core implements a cartridge identifier key
+	// games by the ROM's product number; without one (nil) the key is the
+	// whole-file CRC32.
+	cartID coreif.CartridgeIdentifier
+
 	// Where artwork is downloaded from
 	sources Sources
 
@@ -96,7 +101,7 @@ type resolvedJob struct {
 // NewScanner creates a new scanner instance. existing holds the entries
 // whose user data a scan keeps when it finds their game: the library and
 // the removed games.
-func NewScanner(dirs []storage.ScanDirectory, excluded []string, existing map[string]*storage.GameEntry, extensions []string, defaultConsoleID int, disc bool, discID coreif.DiscIdentifier, sources Sources) *Scanner {
+func NewScanner(dirs []storage.ScanDirectory, excluded []string, existing map[string]*storage.GameEntry, extensions []string, defaultConsoleID int, disc bool, discID coreif.DiscIdentifier, cartID coreif.CartridgeIdentifier, sources Sources) *Scanner {
 	excludedMap := make(map[string]bool)
 	for _, p := range excluded {
 		excludedMap[p] = true
@@ -109,6 +114,7 @@ func NewScanner(dirs []storage.ScanDirectory, excluded []string, existing map[st
 		extensions:       extensions,
 		disc:             disc,
 		discID:           discID,
+		cartID:           cartID,
 		sources:          sources,
 		defaultConsoleID: defaultConsoleID,
 		progress:         make(chan ScanProgress, 10),
@@ -269,14 +275,18 @@ func (s *Scanner) processROM(path string) {
 }
 
 // processCartridge handles a cartridge ROM: load via romloader (handles
-// archives) and key by whole-file CRC32.
+// archives) and key by the core's product number when it identifies
+// cartridges, otherwise by whole-file CRC32.
 func (s *Scanner) processCartridge(path string) {
 	romData, _, err := romloader.Load(path, s.extensions)
 	if err != nil {
 		// Skip unsupported formats silently
 		return
 	}
-	gameID := fmt.Sprintf("%08x", crc32.ChecksumIEEE(romData))
+	gameID, ok := s.cartridgeKey(romData)
+	if !ok {
+		return
+	}
 
 	// Library or removed entry whose user data is kept
 	existingEntry := s.existingGames[gameID]
@@ -307,6 +317,24 @@ func (s *Scanner) processCartridge(path string) {
 	s.mu.Lock()
 	s.games[gameID] = entry
 	s.mu.Unlock()
+}
+
+// cartridgeKey returns the library key for a cartridge ROM. With a
+// cartridge identifier it is the ROM's product number, cleaned for use in
+// file paths; a ROM without a usable product number is skipped, as a disc
+// without one is. Without an identifier it is the whole-file CRC32.
+func (s *Scanner) cartridgeKey(rom []byte) (string, bool) {
+	if s.cartID == nil {
+		return fmt.Sprintf("%08x", crc32.ChecksumIEEE(rom)), true
+	}
+	ci, ok := s.cartID.CartridgeInfo(rom)
+	// The product number comes from the ROM header and becomes the game
+	// key used in file paths, so clean it before any use.
+	key := storage.CleanGameKey(ci.ProductNumber)
+	if !ok || key == "" {
+		return "", false
+	}
+	return key, true
 }
 
 // processDisc handles a disc-based game. Identity and grouping use the

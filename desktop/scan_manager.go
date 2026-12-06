@@ -24,9 +24,10 @@ type ScanManager struct {
 	scanScreen       *screens.ScanProgressScreen
 	extensions       []string // Supported ROM file extensions
 	defaultConsoleID int
-	disc             bool                   // disc-based system (group-key identity)
-	discID           coreif.DiscIdentifier  // reads disc info (may be nil)
-	sources          func() scanner.Sources // where and which artwork a scan downloads, read when it starts
+	disc             bool                       // disc-based system (group-key identity)
+	discID           coreif.DiscIdentifier      // reads disc info (may be nil)
+	cartID           coreif.CartridgeIdentifier // reads cartridge info (may be nil)
+	sources          func() scanner.Sources     // where and which artwork a scan downloads, read when it starts
 
 	// Callbacks to App
 	onProgress func() // Called when progress updates (triggers UI rebuild)
@@ -41,6 +42,7 @@ func NewScanManager(
 	defaultConsoleID int,
 	disc bool,
 	discID coreif.DiscIdentifier,
+	cartID coreif.CartridgeIdentifier,
 	sources func() scanner.Sources,
 	onProgress func(),
 	onComplete func(msg string),
@@ -52,6 +54,7 @@ func NewScanManager(
 		defaultConsoleID: defaultConsoleID,
 		disc:             disc,
 		discID:           discID,
+		cartID:           cartID,
 		sources:          sources,
 		onProgress:       onProgress,
 		onComplete:       onComplete,
@@ -74,6 +77,7 @@ func (sm *ScanManager) Start() {
 		sm.defaultConsoleID,
 		sm.disc,
 		sm.discID,
+		sm.cartID,
 		sm.sources(),
 	)
 
