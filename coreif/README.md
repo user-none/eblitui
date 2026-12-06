@@ -176,6 +176,23 @@ external catalog serial conventions.
 | `DiscTotal` | `int` | Total number of discs the game spans. |
 | `Title` | `string` | On-disc game title, used as a display-name fallback. |
 
+### CartridgeIdentifier (optional)
+
+An optional interface a `CoreFactory` may implement so the UI can derive a
+cartridge's identifying information from its ROM data without
+instantiating an emulator. Used to key cartridge games and resolve
+metadata by product number instead of a whole-file CRC32.
+
+- `CartridgeInfo(rom []byte) (info CartridgeInfo, ok bool)` - The
+  cartridge's derived information and true when it can be read.
+
+`CartridgeInfo` carries only values read from the ROM. Making the product
+number safe for use in file paths is the UI's job.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `ProductNumber` | `string` | The cartridge's product number (serial) from the ROM header; used as the library and metadata key. |
+
 ## Types
 
 ### Timing
