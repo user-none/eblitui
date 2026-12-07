@@ -5,8 +5,9 @@
 // from rating boards and critic ratings from publications.
 //
 // The age rating systems are ESRB for USA, ELSPA for Europe and Sega's own
-// rating for Japan. Each system belongs to one supported region and has a
-// display text for each of its rating codes. Any other system or code is
+// ratings: its Japanese marks and the Videogame Rating Council codes it
+// used in the USA before the ESRB. Each rating code belongs to one
+// supported region and has a display text. Any other system or code is
 // not shown.
 //
 // The critic rating sources are shown as each prints its scores: GamePro's
@@ -22,31 +23,36 @@ import (
 	"github.com/user-none/eblitui/desktop/region"
 )
 
-// ageSystem is one age rating system: its region and the display text of
-// each of its rating codes
-type ageSystem struct {
+// ageCode is one rating code of an age rating system: the region it is
+// used in and its display text
+type ageCode struct {
 	region string
-	text   map[string]string
+	text   string
 }
 
-// ageSystems maps a metadata system name to its definition. ESRB and ELSPA
-// show the code as printed on the box; Sega's codes are shown as text.
-var ageSystems = map[string]ageSystem{
-	"ESRB": {region.US, map[string]string{
-		"EC": "EC", "K-A": "K-A", "E": "E", "T": "T", "M": "M", "AO": "AO",
-	}},
-	"ELSPA": {region.EU, map[string]string{
-		"3+": "3+", "11+": "11+", "15+": "15+", "18+": "18+",
-	}},
-	"Sega": {region.JP, map[string]string{
-		"All": "All Ages", "18": "18+ Recommended", "X": "Adults Only (18+)", "V": "Violent Content",
-	}},
+// ageSystems maps a metadata system name to its rating codes. ESRB and
+// ELSPA show the code as printed on the box; Sega's codes are shown as
+// text.
+var ageSystems = map[string]map[string]ageCode{
+	"ESRB": {
+		"EC": {region.US, "EC"}, "K-A": {region.US, "K-A"}, "E": {region.US, "E"},
+		"T": {region.US, "T"}, "M": {region.US, "M"}, "AO": {region.US, "AO"},
+	},
+	"ELSPA": {
+		"3+": {region.EU, "3+"}, "11+": {region.EU, "11+"}, "15+": {region.EU, "15+"}, "18+": {region.EU, "18+"},
+	},
+	"Sega": {
+		"All": {region.JP, "All Ages"}, "18": {region.JP, "18+ Recommended"},
+		"X": {region.JP, "Adults Only (18+)"}, "V": {region.JP, "Violent Content"},
+		"GA": {region.US, "General Audiences"}, "MA-13": {region.US, "Mature Audiences (13+)"},
+		"MA-17": {region.US, "Mature Audiences (17+)"},
+	},
 }
 
 // Age returns a game's age ratings, comma separated, such as
 // "ESRB: K-A, ELSPA: 15+", in the order of the game's metadata regions:
-// each rating is listed at the first region its system belongs to, and
-// once. Only systems of supported regions the game has are listed, and a
+// each rating is listed at the first region its code belongs to, and
+// once. Only codes of supported regions the game has are listed, and a
 // rating with an unknown system or code is left out. Returns "" when none
 // is left.
 func Age(ratings []content.AgeRating, regions []string) string {
@@ -54,16 +60,12 @@ func Age(ratings []content.AgeRating, regions []string) string {
 	listed := make([]bool, len(ratings))
 	for _, code := range region.Codes(regions) {
 		for i, r := range ratings {
-			s, ok := ageSystems[r.System]
-			if listed[i] || !ok || s.region != code {
-				continue
-			}
-			t, ok := s.text[r.Rating]
-			if !ok {
+			c, ok := ageSystems[r.System][r.Rating]
+			if listed[i] || !ok || c.region != code {
 				continue
 			}
 			listed[i] = true
-			out = append(out, r.System+": "+t)
+			out = append(out, r.System+": "+c.text)
 		}
 	}
 	return strings.Join(out, ", ")
