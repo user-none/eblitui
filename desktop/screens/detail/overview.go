@@ -5,6 +5,7 @@ package detail
 
 import (
 	"fmt"
+	"image/color"
 	"slices"
 	"strings"
 	"sync"
@@ -217,8 +218,7 @@ func (o *OverviewSection) Build(focus types.FocusManager) *widget.Container {
 
 	// Calculate pixel width for value text column
 	// value column = metadataWidth - label - grid spacing - grid padding
-	labelWidth := style.Px(80)
-	valueWidth := metadataWidth - labelWidth - style.DefaultSpacing - style.SmallSpacing*2
+	valueWidth := metadataWidth - metadataLabelWidth() - style.DefaultSpacing - style.SmallSpacing*2
 
 	// Inner metadata container with fixed width
 	metadataContainer := widget.NewContainer(
@@ -501,49 +501,47 @@ func buildMetadataRow(label, value string, valuePixelWidth int) *widget.Containe
 		),
 	)
 
-	// Label (fixed width for alignment, scales with font size)
-	labelText := widget.NewText(
-		widget.TextOpts.Text(label, style.FontFace(), style.TextSecondary),
-		widget.TextOpts.WidgetOpts(
-			widget.WidgetOpts.LayoutData(widget.GridLayoutData{
-				VerticalPosition: widget.GridLayoutPositionCenter,
-			}),
-			widget.WidgetOpts.MinSize(style.Px(80), 0),
-		),
-	)
-	row.AddChild(labelText)
+	// Label: fixed width for alignment, scales with font size
+	labelWidth := metadataLabelWidth()
+	row.AddChild(metadataText(label, style.TextSecondary, labelWidth, labelWidth))
 
-	// Value (truncated if necessary using pixel-based measurement)
-	displayValue, wasTruncated := style.TruncateToWidth(value, *style.FontFace(), float64(valuePixelWidth))
-
-	valueOpts := []widget.TextOpt{
-		widget.TextOpts.Text(displayValue, style.FontFace(), style.Text),
-	}
-
-	// Add tooltip with full value if truncated
-	if wasTruncated {
-		valueOpts = append(valueOpts, widget.TextOpts.WidgetOpts(
-			widget.WidgetOpts.LayoutData(widget.GridLayoutData{
-				VerticalPosition: widget.GridLayoutPositionCenter,
-			}),
-			widget.WidgetOpts.ToolTip(
-				widget.NewToolTip(
-					widget.ToolTipOpts.Content(widgets.TooltipContent(value)),
-				),
-			),
-		))
-	} else {
-		valueOpts = append(valueOpts, widget.TextOpts.WidgetOpts(
-			widget.WidgetOpts.LayoutData(widget.GridLayoutData{
-				VerticalPosition: widget.GridLayoutPositionCenter,
-			}),
-		))
-	}
-
-	valueText := widget.NewText(valueOpts...)
-	row.AddChild(valueText)
+	// Value
+	row.AddChild(metadataText(value, style.Text, valuePixelWidth, 0))
 
 	return row
+}
+
+// metadataLabelWidth is the width of the label column of metadata rows
+func metadataLabelWidth() int {
+	return style.Px(100)
+}
+
+// metadataText creates a metadata row text, vertically centered and
+// truncated to maxWidth pixels, with a tooltip showing the full text when
+// it was truncated. minWidth is the text's minimum width, 0 for none.
+func metadataText(s string, clr color.Color, maxWidth, minWidth int) *widget.Text {
+	display, truncated := style.TruncateToWidth(s, *style.FontFace(), float64(maxWidth))
+
+	widgetOpts := []widget.WidgetOpt{
+		widget.WidgetOpts.LayoutData(widget.GridLayoutData{
+			VerticalPosition: widget.GridLayoutPositionCenter,
+		}),
+	}
+	if minWidth > 0 {
+		widgetOpts = append(widgetOpts, widget.WidgetOpts.MinSize(minWidth, 0))
+	}
+	if truncated {
+		widgetOpts = append(widgetOpts, widget.WidgetOpts.ToolTip(
+			widget.NewToolTip(
+				widget.ToolTipOpts.Content(widgets.TooltipContent(s)),
+			),
+		))
+	}
+
+	return widget.NewText(
+		widget.TextOpts.Text(display, style.FontFace(), clr),
+		widget.TextOpts.WidgetOpts(widgetOpts...),
+	)
 }
 
 // buildAchievementSection creates the achievements section content

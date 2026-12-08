@@ -10,10 +10,10 @@
 // supported region and has a display text. Any other system or code is
 // not shown.
 //
-// The critic rating sources are shown as each prints its scores: GamePro's
-// categories, the average of EGM's four reviewers, the total of Famitsu's
-// four reviewers, and the single score of the others. Any other source is
-// not shown.
+// Critic ratings from any source are shown as the source printed them,
+// from the shape of the data: category scores by category, a single score
+// alone, and several reviewers' scores combined as the rating says (the
+// average for EGM, the total for Famitsu) or each listed.
 package rating
 
 import (

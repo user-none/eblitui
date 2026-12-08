@@ -23,12 +23,17 @@ type AgeRating struct {
 
 // CriticRating is one critic rating of a title: the source, such as "GamePro",
 // the region, as named in GameMetadata.Regions, whose release it reviewed,
-// the scale its scores are out of, and the scores as printed.
+// the scale its scores are out of, and the scores as printed. Combine says
+// how several scores without categories are shown, the way the source is
+// known: "average" for their average, "total" for their sum, or empty to
+// show each score. It does not apply to a single score or to category
+// scores.
 type CriticRating struct {
-	Source string        `json:"source"`
-	Region string        `json:"region"`
-	Scale  float64       `json:"scale"`
-	Scores []CriticScore `json:"scores"`
+	Source  string        `json:"source"`
+	Region  string        `json:"region"`
+	Scale   float64       `json:"scale"`
+	Scores  []CriticScore `json:"scores"`
+	Combine string        `json:"combine,omitempty"`
 }
 
 // CriticScore is one printed score of a review: a reviewer's score, or a
