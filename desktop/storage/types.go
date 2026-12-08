@@ -244,7 +244,7 @@ type LibraryView struct {
 // Artwork download settings: which images a library scan downloads. They
 // only limit downloads; artwork already on disk is kept and shown.
 const (
-	ArtworkDownloadAll    = "all"    // the covers, discs, flyers and posters
+	ArtworkDownloadAll    = "all"    // the covers, discs, carts, flyers and posters
 	ArtworkDownloadFront  = "front"  // the front cover
 	ArtworkDownloadCovers = "covers" // the front and back covers
 	ArtworkDownloadNone   = "none"   // nothing

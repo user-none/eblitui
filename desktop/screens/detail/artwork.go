@@ -26,7 +26,7 @@ const (
 // ArtworkSection is the detail Artwork page: the game's artwork on disk in
 // a carousel, one image at a time with a slice of its neighbors beside it,
 // in artwork.LocalFiles order for the box art region (covers, discs,
-// flyers, posters) with artwork.Caption labels. The page shows what is on disk; the library's
+// carts, flyers, posters) with artwork.Caption labels. The page shows what is on disk; the library's
 // artwork download setting only limits what scans download. The images
 // load in the background the first time the page is built for a game.
 type ArtworkSection struct {

@@ -56,12 +56,13 @@ func fieldsJSON(typ, path, fields string) string {
 func TestParse(t *testing.T) {
 	ix, err := Parse(indexJSON(fileJSON("boxart", "boxart/T-1.webp", 10, "0a1b2c3d", validSHA) + "," +
 		fieldsJSON("disc", "disc/T-1.2.eu.webp", `"disc":2,"region":"eu"`) + "," +
-		fieldsJSON("flyer", "flyer/T-1.b.webp", `"variant":"b"`)))
+		fieldsJSON("flyer", "flyer/T-1.b.webp", `"variant":"b"`) + "," +
+		fieldsJSON("cart", "cart/T-1.us.webp", `"region":"us"`)))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
 	f := ix.Games["T-1"]
-	if len(f) != 3 || f[0].Path != "boxart/T-1.webp" || f[0].Size != 10 {
+	if len(f) != 4 || f[0].Path != "boxart/T-1.webp" || f[0].Size != 10 {
 		t.Fatalf("games = %+v", ix.Games)
 	}
 	if f[1].Disc != 2 || f[1].Region != "eu" || f[1].Variant != "" {
@@ -69,6 +70,9 @@ func TestParse(t *testing.T) {
 	}
 	if f[2].Variant != "b" || f[2].Disc != 0 || f[2].Region != "" {
 		t.Errorf("flyer entry = %+v, want variant b", f[2])
+	}
+	if f[3].Region != "us" || f[3].Disc != 0 || f[3].Variant != "" {
+		t.Errorf("cart entry = %+v, want region us", f[3])
 	}
 }
 
@@ -97,6 +101,9 @@ func TestParseRejects(t *testing.T) {
 		"variant path":     string(indexJSON(fieldsJSON("flyer", "flyer/T-1.webp", `"variant":"/"`))),
 		"variant on disc":  string(indexJSON(fieldsJSON("disc", "disc/T-1.webp", `"variant":"a"`))),
 		"variant on box":   string(indexJSON(fieldsJSON("boxback", "boxback/T-1.webp", `"variant":"a"`))),
+		"disc on cart":     string(indexJSON(fieldsJSON("cart", "cart/T-1.webp", `"disc":2`))),
+		"variant on cart":  string(indexJSON(fieldsJSON("cart", "cart/T-1.webp", `"variant":"a"`))),
+		"region on cart":   string(indexJSON(fieldsJSON("cart", "cart/T-1.webp", `"region":"US"`))),
 	} {
 		if _, err := Parse([]byte(data)); err == nil {
 			t.Errorf("%s: parsed without an error", name)
@@ -233,6 +240,7 @@ func TestFiles(t *testing.T) {
 		{Type: "boxback", Path: "boxback/T-1.webp"},
 		{Type: "disc", Path: "disc/T-1.1.eu.webp", Disc: 1, Region: "eu"},
 		{Type: "disc", Path: "disc/T-1.1.us.webp", Disc: 1, Region: "us"},
+		{Type: "cart", Path: "cart/T-1.us.webp", Region: "us"},
 		{Type: "flyer", Path: "flyer/T-1.a.webp", Variant: "a"},
 		{Type: "flyer", Path: "flyer/T-1.b.webp", Variant: "b"},
 		{Type: "poster", Path: "poster/T-1.webp"},
@@ -253,7 +261,7 @@ func TestFiles(t *testing.T) {
 		{storage.ArtworkDownloadFront, []string{"boxart/T-1.webp"}},
 		{storage.ArtworkDownloadCovers, []string{"boxart/T-1.webp", "boxback/T-1.webp"}},
 		{storage.ArtworkDownloadAll, []string{"boxart/T-1.webp", "boxback/T-1.webp", "disc/T-1.1.eu.webp", "disc/T-1.1.us.webp",
-			"flyer/T-1.a.webp", "flyer/T-1.b.webp", "poster/T-1.webp"}},
+			"cart/T-1.us.webp", "flyer/T-1.a.webp", "flyer/T-1.b.webp", "poster/T-1.webp"}},
 	} {
 		got := paths(ix.Files("T-1", DownloadTypes(tc.level)))
 		if strings.Join(got, " ") != strings.Join(tc.want, " ") {
@@ -274,8 +282,8 @@ func TestDownloadTypes(t *testing.T) {
 		storage.ArtworkDownloadNone:   "",
 		storage.ArtworkDownloadFront:  "boxart",
 		storage.ArtworkDownloadCovers: "boxart boxback",
-		storage.ArtworkDownloadAll:    "boxart boxback disc flyer poster",
-		"":                            "boxart boxback disc flyer poster",
+		storage.ArtworkDownloadAll:    "boxart boxback disc cart flyer poster",
+		"":                            "boxart boxback disc cart flyer poster",
 	} {
 		if got := strings.Join(DownloadTypes(level), " "); got != want {
 			t.Errorf("DownloadTypes(%q) = %q, want %q", level, got, want)
@@ -296,6 +304,8 @@ func TestLocalName(t *testing.T) {
 		{File{Type: "disc", Path: "disc/T-1.2.webp", Disc: 2}, "disc_2.webp"},
 		{File{Type: "disc", Path: "disc/T-1.2.eu.webp", Disc: 2, Region: "eu"}, "disc_2_eu.webp"},
 		{File{Type: "disc", Path: "disc/T-1.10.kr.webp", Disc: 10, Region: "kr"}, "disc_10_kr.webp"},
+		{File{Type: "cart", Path: "cart/T-1.webp"}, "cart.webp"},
+		{File{Type: "cart", Path: "cart/T-1.us.png", Region: "us"}, "cart_us.png"},
 		{File{Type: "flyer", Path: "flyer/T-1.webp"}, "flyer.webp"},
 		{File{Type: "flyer", Path: "flyer/T-1.b.webp", Variant: "b"}, "flyer_b.webp"},
 		{File{Type: "poster", Path: "poster/T-1.a.webp", Variant: "a"}, "poster_a.webp"},
@@ -425,20 +435,20 @@ func TestBoxArtPath(t *testing.T) {
 func TestLocalFiles(t *testing.T) {
 	dir := t.TempDir()
 	touch(t, dir,
-		"poster.webp", "flyer_b.webp", "flyer_a.webp",
+		"poster.webp", "flyer_b.webp", "flyer_a.webp", "cart.webp", "cart_us.webp", "cart_eu.webp",
 		"disc_3.webp", "disc_2_eu.webp", "disc_2_us.webp", "disc_1_kr.webp", "disc_1_eu.webp", "disc_1_us.webp", "disc_1_jp.webp",
 		"boxback.webp", "boxback_jp.webp", "boxback_eu.webp", "boxback_us.webp", "boxart_us.webp", "boxart_eu.webp",
 		"boxart.png",
 		// Not artwork this build shows
 		"notes.txt", "screenshot.webp", "disc_a.webp", "flyer_ab.webp", "flyer_1.webp", "boxart_1.webp",
-		"disc_0.webp", "disc_x_.webp", "boxart.exe", ".hidden.webp")
+		"disc_0.webp", "disc_x_.webp", "boxart.exe", ".hidden.webp", "cart_1.webp", "cart_u.webp")
 	if err := os.Mkdir(filepath.Join(dir, "disc.webp"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	// Covers in front and back pairs and discs grouped, by region with
-	// Europe preferred, then USA, Japan, any other, and no region; the
-	// legacy front is left out when there is another front
+	// Covers in front and back pairs, then discs, then carts, each grouped
+	// by region with Europe preferred, then USA, Japan, any other, and no
+	// region; the legacy front is left out when there is another front
 	want := []string{
 		"boxart_eu.webp=Front (Europe)",
 		"boxback_eu.webp=Back (Europe)",
@@ -453,6 +463,9 @@ func TestLocalFiles(t *testing.T) {
 		"disc_1_jp.webp=Disc 1 (Japan)",
 		"disc_1_kr.webp=Disc 1 (Other)",
 		"disc_3.webp=Disc 3",
+		"cart_eu.webp=Cart (Europe)",
+		"cart_us.webp=Cart (USA)",
+		"cart.webp=Cart",
 		"flyer_a.webp=Flyer A",
 		"flyer_b.webp=Flyer B",
 		"poster.webp=Poster",
@@ -505,6 +518,8 @@ func TestCaption(t *testing.T) {
 		{LocalFile{Type: "disc", Region: "eu"}, "Disc (Europe)"},
 		{LocalFile{Type: "disc", Disc: 2}, "Disc 2"},
 		{LocalFile{Type: "disc", Disc: 2, Region: "br"}, "Disc 2 (Other)"},
+		{LocalFile{Type: "cart"}, "Cart"},
+		{LocalFile{Type: "cart", Region: "us"}, "Cart (USA)"},
 		{LocalFile{Type: "flyer"}, "Flyer"},
 		{LocalFile{Type: "flyer", Variant: "c"}, "Flyer C"},
 		{LocalFile{Type: "poster", Variant: "a"}, "Poster A"},

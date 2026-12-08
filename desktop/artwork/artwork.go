@@ -60,13 +60,14 @@ const MaxImageSize = 10 * 1024 * 1024
 
 // imageTypes are the image types this build downloads and shows, in display
 // order. Entries of any other type are ignored.
-var imageTypes = []string{"boxart", "boxback", "disc", "flyer", "poster"}
+var imageTypes = []string{"boxart", "boxback", "disc", "cart", "flyer", "poster"}
 
 // typeFields are the values an image type is told apart by
 var typeFields = map[string]struct{ disc, region, variant bool }{
 	"boxart":  {region: true},
 	"boxback": {region: true},
 	"disc":    {disc: true, region: true},
+	"cart":    {region: true},
 	"flyer":   {variant: true},
 	"poster":  {variant: true},
 }
@@ -76,6 +77,7 @@ var typeCaptions = map[string]string{
 	"boxart":  "Front",
 	"boxback": "Back",
 	"disc":    "Disc",
+	"cart":    "Cart",
 	"flyer":   "Flyer",
 	"poster":  "Poster",
 }
@@ -102,7 +104,7 @@ var (
 	variantPattern = regexp.MustCompile(`^[a-z]$`)
 
 	// Local file name stems, per type
-	boxStem   = regexp.MustCompile(`^(boxart|boxback)(?:_([a-z]{2,}))?$`)
+	boxStem   = regexp.MustCompile(`^(boxart|boxback|cart)(?:_([a-z]{2,}))?$`)
 	discStem  = regexp.MustCompile(`^disc(?:_([1-9][0-9]*))?(?:_([a-z]{2,}))?$`)
 	flyerStem = regexp.MustCompile(`^(flyer|poster)(?:_([a-z]))?$`)
 )
@@ -339,9 +341,10 @@ type LocalFile struct {
 
 // LocalFiles returns the artwork images in the game directory dir whose
 // names follow LocalName for a known type, in display order: the covers,
-// then the discs, flyers and posters. Covers are grouped by region, each
-// region's front before its back; discs are grouped by region, each in
-// disc number order; flyers and posters are in variant order. Regions are
+// then the discs, carts, flyers and posters. Covers are grouped by region,
+// each region's front before its back; discs are grouped by region, each in
+// disc number order; carts are grouped by region; flyers and posters are in
+// variant order. Regions are
 // ordered by regionRank with preferred, a storage.BoxArtRegion* setting,
 // first. The legacy boxart.png is listed only when the game has no other
 // front, after the other covers. When two files carry the same values, the
