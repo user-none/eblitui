@@ -48,7 +48,7 @@ manage region and timing.
 | `SetInput(player int, buttons uint32)` | Set controller state as a button bitmask |
 | `GetTiming() Timing` | FPS and scanline count for the current region |
 | `SetOption(key string, value string)` | Apply a core option change by key |
-| `SetRom(data []byte)` | Provide cartridge ROM data (disc cores ignore) |
+| `SetRom(data []byte)` | Provide cartridge ROM data; the core owns the slice and may change it (disc cores ignore) |
 | `SetDisc(disc DiscReader)` | Provide a streaming disc reader (cartridge cores ignore) |
 | `SetBIOS(key string, data []byte) error` | Provide BIOS data; returns an error if invalid for the key |
 
@@ -144,6 +144,22 @@ invocations.
 
 `BusRegion` carries the region's name, canonical native start, and
 size.
+
+### GameROM (optional)
+
+Native bus address based access to the loaded game ROM: the ROM
+counterpart of `Memory`, used for cheats that change ROM such as Game
+Genie codes. Writes change the ROM image the core runs from and last
+until the game is closed; they are not part of save states. The UI makes
+ROM writes after `SetRom` and before `Start`, so a core can finish
+anything that reads ROM at power on (such as reset vectors) in `Start`.
+
+- `ReadROM(addr uint32, buf []byte) uint32` - Read from a cartridge ROM
+  bus address into buf. Stops at the first address outside the loaded
+  ROM and returns the number of bytes actually read.
+- `WriteROM(addr uint32, data []byte) uint32` - Write data to a
+  cartridge ROM bus address. Stops at the first address outside the
+  loaded ROM and returns the number of bytes actually written.
 
 ### DiscReader
 

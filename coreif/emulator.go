@@ -30,8 +30,9 @@ type Emulator interface {
 	SetOption(key string, value string)
 
 	// SetRom provides cartridge ROM data. Called after CreateEmulator and
-	// before Start(). Disc-based cores ignore this and receive content via
-	// SetDisc instead.
+	// before Start(). The core owns data from then on and may change it
+	// (see GameROM); the caller keeps its own copy if it needs the original.
+	// Disc-based cores ignore this and receive content via SetDisc instead.
 	SetRom(data []byte)
 
 	// SetDisc provides a streaming disc reader for disc-based cores. Called
@@ -152,6 +153,24 @@ type Memory interface {
 	// convention and returns the number of bytes written, matching
 	// ReadMemoryFlat's layout and boundary behavior.
 	WriteMemoryFlat(off uint32, data []byte) uint32
+}
+
+// GameROM provides access to the loaded game ROM by native bus address.
+// It is the ROM counterpart of Memory, used for cheats that change ROM
+// such as Game Genie codes. Writes change the ROM image the core runs from
+// and last until the game is closed; they are not part of save states.
+// ROM writes are made after SetRom and before Start, so a core can finish
+// anything that reads ROM at power on (such as reset vectors) in Start.
+type GameROM interface {
+	// ReadROM reads from a cartridge ROM bus address into buf and returns
+	// the number of bytes read. Reading stops at the first address
+	// outside the loaded ROM.
+	ReadROM(addr uint32, buf []byte) uint32
+
+	// WriteROM writes data to a cartridge ROM bus address and returns the
+	// number of bytes written. Writing stops at the first address outside
+	// the loaded ROM.
+	WriteROM(addr uint32, data []byte) uint32
 }
 
 // BusRegion describes one region of the console's native address bus in
