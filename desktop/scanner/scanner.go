@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -429,28 +430,40 @@ func addedTime(existing *storage.GameEntry) int64 {
 
 // upsertRow puts r into rows and returns the rows and the index of the
 // selected row sel among them. A row whose file has the same base name as
-// r's, such as the same file found in another directory, is replaced in
-// place. Otherwise r is added and moved ahead of every row it sorts
-// before, so rows stay in order; rows that sort the same keep the order
-// they were added in. The selection stays on the same row; a sel out of
+// r's, such as the same file found in another directory, is replaced;
+// otherwise r is added at the end. The new row is then moved to its place
+// so rows stay in order, which also moves a replaced row whose sort value
+// changed, such as a disc whose number changed. Rows that sort the same
+// keep their order. The selection stays on the same row; a sel out of
 // range selects the first row.
 func upsertRow[T any](rows []T, sel int, r T, file func(T) string, before func(a, b T) bool) ([]T, int) {
 	if sel < 0 || sel >= len(rows) {
 		sel = 0
 	}
 	name := filepath.Base(file(r))
-	for i := range rows {
-		if filepath.Base(file(rows[i])) == name {
-			rows[i] = r
-			return rows, sel
-		}
+	at := slices.IndexFunc(rows, func(row T) bool { return filepath.Base(file(row)) == name })
+	if at < 0 {
+		rows = append(rows, r)
+		at = len(rows) - 1
+	} else {
+		rows[at] = r
 	}
-	rows = append(rows, r)
-	for i := len(rows) - 1; i > 0 && before(rows[i], rows[i-1]); i-- {
-		rows[i-1], rows[i] = rows[i], rows[i-1]
-		if sel == i-1 {
+
+	// swap exchanges rows i and i+1, keeping sel on its row
+	swap := func(i int) {
+		rows[i], rows[i+1] = rows[i+1], rows[i]
+		switch sel {
+		case i:
+			sel = i + 1
+		case i + 1:
 			sel = i
 		}
+	}
+	for ; at > 0 && before(rows[at], rows[at-1]); at-- {
+		swap(at - 1)
+	}
+	for ; at+1 < len(rows) && before(rows[at+1], rows[at]); at++ {
+		swap(at)
 	}
 	return rows, sel
 }

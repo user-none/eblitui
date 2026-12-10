@@ -83,6 +83,10 @@ The app is a state machine that transitions between screens:
 - Game metadata (title, region, developer, and more) from the emulator's
   `Metadata` source, looked up when shown; the library stores none of it,
   and a game without metadata shows its file name
+- The detail Overview page shows the Game ID: the metadata serial, or for
+  a game without one its library key when that key is a product number
+  (disc games, and cartridges the core identifies). A CRC32 key is not
+  shown.
 - Artwork downloaded during library scans from the emulator's artwork site
   (`Emulator.Artwork`): the site's `index.json` lists each game ID's images
   (front and back covers, discs, carts, flyers, posters) with the values that tell

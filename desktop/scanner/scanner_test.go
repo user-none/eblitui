@@ -81,6 +81,40 @@ func TestUpsertRowKeepsSelection(t *testing.T) {
 	}
 }
 
+func TestUpsertRowReplacedRowMoves(t *testing.T) {
+	rows := func() []storage.GameDisc {
+		return []storage.GameDisc{{Index: 0, File: "/x/a.chd"}, {Index: 1, File: "/x/b.chd"}, {Index: 2, File: "/x/c.chd"}}
+	}
+	tests := []struct {
+		name      string
+		sel       int
+		r         storage.GameDisc
+		wantFiles string
+		wantSel   string
+	}{
+		{"moves back, selected", 0, storage.GameDisc{Index: 3, File: "/y/a.chd"}, "[/x/b.chd /x/c.chd /y/a.chd]", "/y/a.chd"},
+		{"moves back, other selected", 2, storage.GameDisc{Index: 3, File: "/y/a.chd"}, "[/x/b.chd /x/c.chd /y/a.chd]", "/x/c.chd"},
+		{"moves front, selected", 2, storage.GameDisc{Index: 0, File: "/y/c.chd"}, "[/x/a.chd /y/c.chd /x/b.chd]", "/y/c.chd"},
+		{"moves front, other selected", 1, storage.GameDisc{Index: 0, File: "/y/c.chd"}, "[/x/a.chd /y/c.chd /x/b.chd]", "/x/b.chd"},
+		{"same number stays", 1, storage.GameDisc{Index: 1, File: "/y/b.chd"}, "[/x/a.chd /y/b.chd /x/c.chd]", "/y/b.chd"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, sel := upsertRow(rows(), tt.sel, tt.r, discFile, discBefore)
+			files := make([]string, len(got))
+			for i, d := range got {
+				files[i] = d.File
+			}
+			if fmt.Sprint(files) != tt.wantFiles {
+				t.Errorf("rows = %v, want %s", files, tt.wantFiles)
+			}
+			if got[sel].File != tt.wantSel {
+				t.Errorf("selected %q, want %q", got[sel].File, tt.wantSel)
+			}
+		})
+	}
+}
+
 func TestUpsertRowCarts(t *testing.T) {
 	names := []string{
 		"/r/Sonic The Hedgehog 2 (World) (Beta) (1992-09-14).7z",
