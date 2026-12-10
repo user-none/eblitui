@@ -276,7 +276,8 @@ func (s *Scanner) processROM(path string) {
 
 // processCartridge handles a cartridge ROM: load via romloader (handles
 // archives) and key by the core's product number when it identifies
-// cartridges, otherwise by whole-file CRC32.
+// cartridges, otherwise by whole-file CRC32. Every file with the same key
+// merges into one library entry as a row of Carts, ordered by file name.
 func (s *Scanner) processCartridge(path string) {
 	romData, _, err := romloader.Load(path, s.extensions)
 	if err != nil {
@@ -288,30 +289,23 @@ func (s *Scanner) processCartridge(path string) {
 		return
 	}
 
-	// Library or removed entry whose user data is kept
+	// Find-or-merge keyed by game key: an in-progress entry from another
+	// file this scan takes precedence over the library or removed entry.
+	s.mu.Lock()
+	entry := s.games[gameID]
+	s.mu.Unlock()
+
 	existingEntry := s.existingGames[gameID]
-
-	var entry *storage.GameEntry
-
-	if existingEntry != nil {
-		// Update existing entry - preserve user data, update the file
-		// path (may have moved)
-		entry = &storage.GameEntry{
-			GameID:          gameID,
-			File:            path,
-			Favorite:        existingEntry.Favorite,
-			PlayTimeSeconds: existingEntry.PlayTimeSeconds,
-			LastPlayed:      existingEntry.LastPlayed,
-			Added:           addedTime(existingEntry),
-		}
-	} else {
-		entry = &storage.GameEntry{
-			GameID: gameID,
-			File:   path,
-			Added:  time.Now().Unix(),
-		}
+	if entry == nil {
+		entry = scanEntry(gameID, existingEntry)
 	}
 
+	entry.Carts, entry.SelectedCart = upsertRow(entry.Carts, entry.SelectedCart,
+		storage.GameCart{File: path}, cartFile, cartBefore)
+	// A game without files from before this scan launches its first file
+	if existingEntry == nil || len(existingEntry.Carts) == 0 {
+		entry.SelectedCart = 0
+	}
 	entry.ConsoleID = s.defaultConsoleID
 
 	s.mu.Lock()
@@ -383,33 +377,44 @@ func (s *Scanner) processDisc(path string) {
 	s.mu.Unlock()
 
 	existingEntry := s.existingGames[productNumber]
-
 	if entry == nil {
-		if existingEntry != nil {
-			entry = &storage.GameEntry{
-				GameID:          productNumber,
-				Favorite:        existingEntry.Favorite,
-				PlayTimeSeconds: existingEntry.PlayTimeSeconds,
-				LastPlayed:      existingEntry.LastPlayed,
-				Added:           addedTime(existingEntry),
-				Discs:           append([]storage.GameDisc(nil), existingEntry.Discs...),
-				SelectedDisc:    existingEntry.SelectedDisc,
-			}
-		} else {
-			entry = &storage.GameEntry{
-				GameID: productNumber,
-				Added:  time.Now().Unix(),
-			}
-		}
+		entry = scanEntry(productNumber, existingEntry)
 	}
 
-	entry.Discs = upsertDisc(entry.Discs, storage.GameDisc{Index: idx0, File: path, Name: perDiscName})
-	entry.SelectedDisc = entry.SelectedDiscIndex()
+	entry.Discs, entry.SelectedDisc = upsertRow(entry.Discs, entry.SelectedDisc,
+		storage.GameDisc{Index: idx0, File: path, Name: perDiscName}, discFile, discBefore)
+	// A game without discs from before this scan launches its first disc
+	if existingEntry == nil || len(existingEntry.Discs) == 0 {
+		entry.SelectedDisc = 0
+	}
 	entry.ConsoleID = s.defaultConsoleID
 
 	s.mu.Lock()
 	s.games[productNumber] = entry
 	s.mu.Unlock()
+}
+
+// scanEntry returns a new entry for a game found by this scan: one keeping
+// the user data, files and selections of the library or removed entry
+// existing, or an empty one added now when existing is nil.
+func scanEntry(gameID string, existing *storage.GameEntry) *storage.GameEntry {
+	if existing == nil {
+		return &storage.GameEntry{
+			GameID: gameID,
+			Added:  time.Now().Unix(),
+		}
+	}
+	return &storage.GameEntry{
+		GameID:          gameID,
+		Favorite:        existing.Favorite,
+		PlayTimeSeconds: existing.PlayTimeSeconds,
+		LastPlayed:      existing.LastPlayed,
+		Added:           addedTime(existing),
+		Carts:           append([]storage.GameCart(nil), existing.Carts...),
+		SelectedCart:    existing.SelectedCart,
+		Discs:           append([]storage.GameDisc(nil), existing.Discs...),
+		SelectedDisc:    existing.SelectedDisc,
+	}
 }
 
 // addedTime returns when an existing entry was added to the library, or
@@ -422,28 +427,50 @@ func addedTime(existing *storage.GameEntry) int64 {
 	return existing.Added
 }
 
-// upsertDisc inserts the disc keyed by filename basename, keeping the
-// slice sorted ascending by Index. A rescan of the same filename -
-// including the same file found in another directory - updates its
-// entry in place. A different filename sharing the game's product
-// number (another disc, or a same-serial variant such as a translation
-// that reports the same disc number) is appended as its own entry
-// rather than replacing the existing one. Equal-Index entries keep
-// insertion order, so a variant sorts directly after the disc it
-// shadows.
-func upsertDisc(discs []storage.GameDisc, d storage.GameDisc) []storage.GameDisc {
-	for i := range discs {
-		if filepath.Base(discs[i].File) == filepath.Base(d.File) {
-			discs[i] = d
-			return discs
+// upsertRow puts r into rows and returns the rows and the index of the
+// selected row sel among them. A row whose file has the same base name as
+// r's, such as the same file found in another directory, is replaced in
+// place. Otherwise r is added and moved ahead of every row it sorts
+// before, so rows stay in order; rows that sort the same keep the order
+// they were added in. The selection stays on the same row; a sel out of
+// range selects the first row.
+func upsertRow[T any](rows []T, sel int, r T, file func(T) string, before func(a, b T) bool) ([]T, int) {
+	if sel < 0 || sel >= len(rows) {
+		sel = 0
+	}
+	name := filepath.Base(file(r))
+	for i := range rows {
+		if filepath.Base(file(rows[i])) == name {
+			rows[i] = r
+			return rows, sel
 		}
 	}
-	discs = append(discs, d)
-	for i := len(discs) - 1; i > 0 && discs[i-1].Index > discs[i].Index; i-- {
-		discs[i-1], discs[i] = discs[i], discs[i-1]
+	rows = append(rows, r)
+	for i := len(rows) - 1; i > 0 && before(rows[i], rows[i-1]); i-- {
+		rows[i-1], rows[i] = rows[i], rows[i-1]
+		if sel == i-1 {
+			sel = i
+		}
 	}
-	return discs
+	return rows, sel
 }
+
+// cartFile returns a cartridge row's file
+func cartFile(c storage.GameCart) string { return c.File }
+
+// cartBefore orders cartridge rows by name, the file name without the
+// extension, so a name sorts before longer names it starts
+func cartBefore(a, b storage.GameCart) bool {
+	return a.Name() < b.Name()
+}
+
+// discFile returns a disc row's file
+func discFile(d storage.GameDisc) string { return d.File }
+
+// discBefore orders disc rows by disc number, so a same-serial variant
+// such as a translation that reports the same disc number sorts directly
+// after the disc it shadows
+func discBefore(a, b storage.GameDisc) bool { return a.Index < b.Index }
 
 // discLabelFromFilename derives a disc's list label from its filename:
 // the trailing metadata starting at the first " (" (region, disc, and

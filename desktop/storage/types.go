@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 
 	"github.com/user-none/eblitui/desktop/region"
@@ -280,16 +281,23 @@ type ScanDirectory struct {
 // the title comes from the core's metadata provider, not the library.
 type GameEntry struct {
 	GameID          string `json:"gameId"`              // Library key: product number for discs and for cartridges whose core identifies them, else CRC32 hex
-	File            string `json:"file,omitempty"`      // Cartridge ROM/archive path; disc games leave this empty and use Discs
 	ConsoleID       int    `json:"consoleID,omitempty"` // RetroAchievements console ID; 0 = use system default
 	Favorite        bool   `json:"favorite"`            // User marked as favorite
 	PlayTimeSeconds int64  `json:"playTimeSeconds"`     // Total play time
 	LastPlayed      int64  `json:"lastPlayed"`          // Unix timestamp
 	Added           int64  `json:"added"`               // Unix timestamp when added to library
 
+	// Carts lists the cartridge files of the game, one per ROM file found
+	// with the game key (one entry even for a single-file game), ordered
+	// by file name. Empty for a game with no cartridge.
+	Carts []GameCart `json:"carts,omitempty"`
+	// SelectedCart is the 0-based slice index into Carts to launch.
+	// Persisted so the chosen file is remembered. Ignored when Carts is
+	// empty.
+	SelectedCart int `json:"selectedCart,omitempty"`
+
 	// Discs lists the discs of a disc-based game (one entry even for a
-	// single-disc game), ordered by Index. Empty for cartridge games,
-	// which use File.
+	// single-disc game), ordered by Index. Empty for a game with no disc.
 	Discs []GameDisc `json:"discs,omitempty"`
 	// SelectedDisc is the 0-based slice index into Discs to launch.
 	// Persisted so the chosen disc is remembered. Ignored when Discs is
@@ -302,7 +310,7 @@ type GameEntry struct {
 // scan that finds the game again restores it.
 type RemovedGames struct {
 	Version int                   `json:"version"`
-	Games   map[string]*GameEntry `json:"games"` // Library key -> entry without File, Discs, and Added
+	Games   map[string]*GameEntry `json:"games"` // Library key -> entry without Carts, Discs, and Added
 }
 
 // UpdateState is the update check state stored in update/update.json.
@@ -310,6 +318,21 @@ type UpdateState struct {
 	Version        int    `json:"version"`
 	LastCheck      int64  `json:"lastCheck"`      // Unix time of the last check, 0 = never
 	IgnoredVersion string `json:"ignoredVersion"` // Version the update bar is not shown for
+}
+
+// GameCart is one cartridge file of a game. Files sharing a game key are
+// alternatives, such as revisions, compilation builds and prototypes, so
+// a cart has no index.
+type GameCart struct {
+	File string `json:"file"` // Path to the ROM or archive on disk
+}
+
+// Name returns the cart's display name: its file name without the
+// extension. The whole name is used because files sharing a game key can
+// be different games, such as prototypes of a sequel.
+func (c GameCart) Name() string {
+	name := filepath.Base(c.File)
+	return strings.TrimSuffix(name, filepath.Ext(name))
 }
 
 // GameDisc is one disc of a multi-disc disc-based game.

@@ -163,7 +163,7 @@ func TestGameEntryBackCompatNoDiscs(t *testing.T) {
 		t.Errorf("SelectedDisc = %d, want 0 for old format", e.SelectedDisc)
 	}
 	// Single-disc/cartridge entries must omit the new fields entirely.
-	b, err := json.Marshal(&GameEntry{GameID: "abc", File: "/roms/sonic.chd"})
+	b, err := json.Marshal(&GameEntry{GameID: "abc", Carts: []GameCart{{File: "/roms/sonic.chd"}}})
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
@@ -335,7 +335,7 @@ func TestLibraryAddAndGame(t *testing.T) {
 
 	game := GameEntry{
 		GameID: "12345678",
-		File:   "/path/to/game.sms",
+		Carts:  []GameCart{{File: "/path/to/game.sms"}},
 	}
 
 	// Add game
@@ -350,8 +350,8 @@ func TestLibraryAddAndGame(t *testing.T) {
 	if !ok {
 		t.Fatal("game not found")
 	}
-	if retrieved.File != "/path/to/game.sms" {
-		t.Errorf("expected '/path/to/game.sms', got '%s'", retrieved.File)
+	if len(retrieved.Carts) != 1 || retrieved.Carts[0].File != "/path/to/game.sms" {
+		t.Errorf("expected one cart '/path/to/game.sms', got %v", retrieved.Carts)
 	}
 }
 
@@ -859,6 +859,74 @@ func TestMigrateLibraryVersion2(t *testing.T) {
 	}
 	if !containsSub(string(saved), `"gameId": "T-14310G"`) {
 		t.Errorf("saved library lacks gameId: %s", saved)
+	}
+}
+
+func TestLoadLibraryVersion3(t *testing.T) {
+	// A version 3 disc library loads unchanged. A cartridge entry with the
+	// single file field of earlier builds loads with no carts and keeps
+	// its user data; a scan fills its carts again.
+	useTempDataDir(t)
+	path, err := GetLibraryPath()
+	if err != nil {
+		t.Fatalf("GetLibraryPath: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	old := `{"version": 3, "games": {
+		"T-14310G": {"gameId": "T-14310G", "favorite": true, "playTimeSeconds": 60, "selectedDisc": 1,
+			"discs": [{"index": 0, "file": "/roms/d1.chd", "name": "(Disc 1)"}, {"index": 1, "file": "/roms/d2.chd", "name": "(Disc 2)"}]},
+		"00001051-00": {"gameId": "00001051-00", "file": "/roms/Sonic The Hedgehog 2 (World).7z", "playTimeSeconds": 30}}}`
+	if err := os.WriteFile(path, []byte(old), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	lib, err := LoadLibrary()
+	if err != nil {
+		t.Fatalf("LoadLibrary: %v", err)
+	}
+	if lib.data.Version != libraryVersion || libraryVersion != 3 {
+		t.Errorf("version = %d (current %d), want 3", lib.data.Version, libraryVersion)
+	}
+	d, ok := lib.Game("T-14310G")
+	if !ok || !d.Favorite || d.PlayTimeSeconds != 60 || d.SelectedDisc != 1 || len(d.Discs) != 2 ||
+		d.Discs[1].File != "/roms/d2.chd" || d.Carts != nil {
+		t.Errorf("disc entry = %+v, want unchanged", d)
+	}
+	c, ok := lib.Game("00001051-00")
+	if !ok || c.PlayTimeSeconds != 30 || c.Carts != nil {
+		t.Errorf("cartridge entry = %+v, want user data kept and no carts", c)
+	}
+}
+
+func TestGameEntryCartsRoundTrip(t *testing.T) {
+	in := &GameEntry{
+		GameID:       "00001051-00",
+		Carts:        []GameCart{{File: "/roms/a.7z"}, {File: "/roms/b.7z"}},
+		SelectedCart: 1,
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var out GameEntry
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if len(out.Carts) != 2 || out.Carts[1].File != "/roms/b.7z" || out.SelectedCart != 1 {
+		t.Errorf("Carts round-trip failed: %+v", out)
+	}
+
+	// A disc entry has no cart fields in the file
+	b, err = json.Marshal(&GameEntry{GameID: "T-1", Discs: []GameDisc{{File: "/roms/d.chd"}}})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	for _, sub := range []string{`"carts"`, `"selectedCart"`} {
+		if containsSub(string(b), sub) {
+			t.Errorf("disc entry contains %s: %s", sub, b)
+		}
 	}
 }
 

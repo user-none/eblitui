@@ -25,16 +25,21 @@ import (
 	"github.com/user-none/go-rcheevos"
 )
 
-// discsZone is the navigation zone of the Overview disc buttons
-const discsZone = "discs"
+// Navigation zones of the Overview disc and cartridge buttons
+const (
+	discsZone = "discs"
+	cartsZone = "carts"
+)
 
 // OverviewSection is the detail Overview page: the game metadata, the
-// disc selection for multi-disc games, and achievement progress
+// disc and cartridge file selection for games with more than one, and
+// achievement progress
 type OverviewSection struct {
 	callback           types.ScreenCallback
 	library            *storage.Library
 	achievementManager *achievements.Manager
 	defaultConsoleID   int
+	productKeys        bool // Game keys are product numbers, not CRC32s
 	contentWidth       func() int
 	game               *storage.GameEntry
 	files              storage.FileStatus // Which of the game's files are missing
@@ -50,6 +55,7 @@ type OverviewSection struct {
 	achProgress *rcheevos.UserProgressEntry
 
 	discKeys []string // Focus keys of the disc buttons
+	cartKeys []string // Focus keys of the cartridge buttons
 }
 
 // progressRequest is what one achievement progress lookup needs, copied
@@ -62,14 +68,17 @@ type progressRequest struct {
 	romFile   string // ROM to hash, for cartridge games; empty when missing
 }
 
-// NewOverviewSection creates the Overview page. contentWidth returns the
-// width of the page content area.
-func NewOverviewSection(callback types.ScreenCallback, library *storage.Library, achievementManager *achievements.Manager, defaultConsoleID int, contentWidth func() int) *OverviewSection {
+// NewOverviewSection creates the Overview page. productKeys reports
+// whether game keys are product numbers, as for disc games and for
+// cartridges the core identifies, rather than CRC32s. contentWidth returns
+// the width of the page content area.
+func NewOverviewSection(callback types.ScreenCallback, library *storage.Library, achievementManager *achievements.Manager, defaultConsoleID int, productKeys bool, contentWidth func() int) *OverviewSection {
 	return &OverviewSection{
 		callback:           callback,
 		library:            library,
 		achievementManager: achievementManager,
 		defaultConsoleID:   defaultConsoleID,
+		productKeys:        productKeys,
 		contentWidth:       contentWidth,
 	}
 }
@@ -100,13 +109,12 @@ func (o *OverviewSection) SetGame(game *storage.GameEntry, files storage.FileSta
 		req.consoleID = uint32(game.ConsoleID)
 	}
 	// A missing file is left empty so the lookup does not try to hash it
-	sel := game.SelectedDiscIndex()
-	switch {
-	case files.MissingAt(sel):
-	case len(game.Discs) > 0:
-		req.discFile = game.Discs[sel].File
-	default:
-		req.romFile = game.File
+	if !files.SelectedMissing(game) {
+		if len(game.Discs) > 0 {
+			req.discFile = game.SelectedFile()
+		} else {
+			req.romFile = game.SelectedFile()
+		}
 	}
 
 	o.achMu.Lock()
@@ -133,10 +141,14 @@ func (o *OverviewSection) finishLoad(gen int, found bool, progress *rcheevos.Use
 
 // NavZones returns the page's navigation zones from the last Build
 func (o *OverviewSection) NavZones() []string {
-	if len(o.discKeys) == 0 {
-		return nil
+	var zones []string
+	if len(o.discKeys) > 0 {
+		zones = append(zones, discsZone)
 	}
-	return []string{discsZone}
+	if len(o.cartKeys) > 0 {
+		zones = append(zones, cartsZone)
+	}
+	return zones
 }
 
 // loadAchievementProgress loads the achievement progress described by
@@ -194,10 +206,11 @@ func (o *OverviewSection) loadAchievementProgress(req progressRequest) {
 	o.finishLoad(req.gen, found, progress, nil)
 }
 
-// Build creates the Overview page: the game metadata and, for multi-disc
-// games, the disc selection
+// Build creates the Overview page: the game metadata and, for games with
+// more than one disc or cartridge file, their selection
 func (o *OverviewSection) Build(focus types.FocusManager) *widget.Container {
-	o.discKeys = o.discKeys[:0]
+	o.discKeys = nil
+	o.cartKeys = nil
 
 	// Outer metadata container that anchors content to top-left
 	metadataOuter := widget.NewContainer(
@@ -251,54 +264,57 @@ func (o *OverviewSection) Build(focus types.FocusManager) *widget.Container {
 		metadataContainer.AddChild(buildMetadataRow("Native Title", md.NativeTitle, valueWidth))
 	}
 
-	// Game ID: the metadata serial, else the product number of a disc game
-	switch {
-	case hasMetadata && md.Serial != "":
-		metadataContainer.AddChild(buildMetadataRow("Game ID", md.Serial, valueWidth))
-	case len(o.game.Discs) > 0:
-		metadataContainer.AddChild(buildMetadataRow("Game ID", o.game.GameID, valueWidth))
+	if id := o.gameID(md, hasMetadata); id != "" {
+		metadataContainer.AddChild(buildMetadataRow("Game ID", id, valueWidth))
 	}
 	metadataContainer.AddChild(buildMetadataRow("Region", regionText(md.Regions), valueWidth))
 
-	// Discs section (multi-disc disc-based games only). Each disc is a
-	// focusable selection button; activating it only marks that disc as
-	// the selected disc (persisted) - it does not launch. The toolbar
-	// Play button launches the selected disc, or removes it when its file
-	// is missing. With no prior selection the first disc is selected by
-	// default.
+	// Discs and Cartridges sections, shown when the game has more than one
+	// row. Each row is a focusable selection button; activating it only
+	// marks that row as the selected one (persisted) - it does not launch.
+	// The toolbar Play button launches the selected row, or removes it
+	// when its file is missing. With no prior selection the first row is
+	// selected by default.
 	if len(o.game.Discs) > 1 && !o.files.Missing {
-		metadataContainer.AddChild(widgets.SectionHeader("Discs"))
-		sel := o.game.SelectedDiscIndex()
+		labels := make([]string, len(o.game.Discs))
 		for i, d := range o.game.Discs {
-			i, d := i, d
-			label := d.Name
-			if label == "" {
-				label = fmt.Sprintf("Disc %d", d.Index+1)
+			labels[i] = d.Name
+			if labels[i] == "" {
+				labels[i] = fmt.Sprintf("Disc %d", d.Index+1)
 			}
-			if o.files.MissingAt(i) {
-				label = "[!] " + label
-			}
-			if i == sel {
-				label = "> " + label
-			}
-			handler := func(args *widget.ButtonClickedEventArgs) {
+		}
+		o.discKeys = o.addSelectionList(metadataContainer, focus, selectionList{
+			header:   "Discs",
+			keyBase:  "disc",
+			labels:   labels,
+			selected: o.game.SelectedDiscIndex(),
+			missing:  o.files.DiscMissingAt,
+			width:    metadataWidth,
+			choose: func(i int) {
 				// o.game is the detail screen's own copy; keep it in step
 				// with the library
 				o.library.SetSelectedDisc(o.game.GameID, i)
 				o.game.SelectedDisc = i
-				o.callback.RequestRebuild()
-			}
-			var btn *widget.Button
-			if i == sel {
-				btn = widgets.PrimaryTextButton(label, style.ButtonPaddingMedium, handler)
-			} else {
-				btn = widgets.TextButton(label, style.ButtonPaddingMedium, handler)
-			}
-			key := fmt.Sprintf("disc-%d", i)
-			focus.RegisterFocusButton(key, btn)
-			o.discKeys = append(o.discKeys, key)
-			metadataContainer.AddChild(btn)
+			},
+		})
+	}
+	if len(o.game.Carts) > 1 && !o.files.Missing {
+		labels := make([]string, len(o.game.Carts))
+		for i, c := range o.game.Carts {
+			labels[i] = c.Name()
 		}
+		o.cartKeys = o.addSelectionList(metadataContainer, focus, selectionList{
+			header:   "Cartridges",
+			keyBase:  "cart",
+			labels:   labels,
+			selected: o.game.SelectedCartIndex(),
+			missing:  o.files.CartMissingAt,
+			width:    metadataWidth,
+			choose: func(i int) {
+				o.library.SetSelectedCart(o.game.GameID, i)
+				o.game.SelectedCart = i
+			},
+		})
 	}
 
 	// Production section
@@ -351,12 +367,18 @@ func (o *OverviewSection) Build(focus types.FocusManager) *widget.Container {
 		metadataContainer.AddChild(o.buildAchievementSection(valueWidth))
 	}
 
-	// Missing file warning: the whole game, or the selected disc
+	// Missing file warning: the whole game, or the selected disc or
+	// cartridge file
 	warning := ""
-	if o.files.Missing {
+	switch {
+	case o.files.Missing:
 		warning = "ROM file not found"
-	} else if o.files.MissingAt(o.game.SelectedDiscIndex()) {
+	case !o.files.SelectedMissing(o.game):
+		// The selected file is present: no warning
+	case len(o.game.Discs) > 0:
 		warning = "Disc file not found"
+	default:
+		warning = "Cartridge file not found"
 	}
 	if warning != "" {
 		metadataContainer.AddChild(widgets.SectionHeader("Warning"))
@@ -426,11 +448,80 @@ func (o *OverviewSection) Build(focus types.FocusManager) *widget.Container {
 	return page
 }
 
-// setupNavigation registers the disc list zone when discs are shown
+// setupNavigation registers the disc and cartridge list zones that are
+// shown, linked top to bottom when both are
 func (o *OverviewSection) setupNavigation(focus types.FocusManager) {
 	if len(o.discKeys) > 0 {
 		focus.RegisterNavZone(discsZone, types.NavZoneVertical, o.discKeys, 0)
 	}
+	if len(o.cartKeys) > 0 {
+		focus.RegisterNavZone(cartsZone, types.NavZoneVertical, o.cartKeys, 0)
+	}
+	types.ChainZones(focus, o.NavZones())
+}
+
+// selectionList describes a Discs or Cartridges list of the Overview page
+type selectionList struct {
+	header   string             // Section header
+	keyBase  string             // Focus key prefix; row i is keyBase-i
+	labels   []string           // Row labels
+	selected int                // Index of the selected row
+	missing  func(idx int) bool // Reports whether row idx's file is missing
+	width    int                // Width the row buttons fit in
+	choose   func(idx int)      // Selects row idx
+}
+
+// addSelectionList adds the list's header and one selection button per row
+// to c, and returns the buttons' focus keys. A row is marked "> " when
+// selected and "[!] " when its file is missing; a label wider than the
+// list is truncated, with the full label in a tooltip. Activating a row
+// selects it and rebuilds the page.
+func (o *OverviewSection) addSelectionList(c *widget.Container, focus types.FocusManager, l selectionList) []string {
+	c.AddChild(widgets.SectionHeader(l.header))
+	keys := make([]string, 0, len(l.labels))
+	textWidth := float64(l.width - style.ButtonPaddingMedium*2)
+	for i, label := range l.labels {
+		if l.missing(i) {
+			label = "[!] " + label
+		}
+		if i == l.selected {
+			label = "> " + label
+		}
+		display, truncated := style.TruncateToWidth(label, *style.FontFace(), textWidth)
+		handler := func(args *widget.ButtonClickedEventArgs) {
+			l.choose(i)
+			o.callback.RequestRebuild()
+		}
+		var btn *widget.Button
+		if i == l.selected {
+			btn = widgets.PrimaryTextButton(display, style.ButtonPaddingMedium, handler)
+		} else {
+			btn = widgets.TextButton(display, style.ButtonPaddingMedium, handler)
+		}
+		if truncated {
+			widget.WidgetOpts.ToolTip(widget.NewToolTip(
+				widget.ToolTipOpts.Content(widgets.TooltipContent(label)),
+			))(btn.GetWidget())
+		}
+		key := fmt.Sprintf("%s-%d", l.keyBase, i)
+		focus.RegisterFocusButton(key, btn)
+		keys = append(keys, key)
+		c.AddChild(btn)
+	}
+	return keys
+}
+
+// gameID returns the Game ID to show: the metadata serial, else the game
+// key when it is a product number. A CRC32 key is not shown, so the result
+// is "" for a game keyed by CRC32 without a metadata serial.
+func (o *OverviewSection) gameID(md content.GameMetadata, hasMetadata bool) string {
+	switch {
+	case hasMetadata && md.Serial != "":
+		return md.Serial
+	case o.productKeys:
+		return o.game.GameID
+	}
+	return ""
 }
 
 // playersText returns the Players value: "1" or "1-n" for up to n players,

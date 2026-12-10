@@ -13,18 +13,28 @@ import (
 	"github.com/user-none/eblitui/desktop/storage"
 )
 
-func TestUpsertDisc(t *testing.T) {
-	var discs []storage.GameDisc
-	discs = upsertDisc(discs, storage.GameDisc{Index: 2, File: "/x/c.chd", Name: "C"})
-	discs = upsertDisc(discs, storage.GameDisc{Index: 0, File: "/x/a.chd", Name: "A"})
-	discs = upsertDisc(discs, storage.GameDisc{Index: 1, File: "/x/b.chd", Name: "B"})
+// upsertDiscs adds each disc with upsertRow, starting with no rows
+func upsertDiscs(sel int, discs ...storage.GameDisc) ([]storage.GameDisc, int) {
+	var rows []storage.GameDisc
+	for _, d := range discs {
+		rows, sel = upsertRow(rows, sel, d, discFile, discBefore)
+	}
+	return rows, sel
+}
+
+func TestUpsertRowDiscs(t *testing.T) {
+	discs, _ := upsertDiscs(0,
+		storage.GameDisc{Index: 2, File: "/x/c.chd", Name: "C"},
+		storage.GameDisc{Index: 0, File: "/x/a.chd", Name: "A"},
+		storage.GameDisc{Index: 1, File: "/x/b.chd", Name: "B"},
+	)
 	if len(discs) != 3 || discs[0].Index != 0 || discs[1].Index != 1 || discs[2].Index != 2 {
 		t.Fatalf("not sorted by index: %+v", discs)
 	}
 
 	// Same basename rescanned from a different directory: update in
 	// place, no growth, stored path refreshed.
-	discs = upsertDisc(discs, storage.GameDisc{Index: 1, File: "/y/b.chd", Name: "B"})
+	discs, _ = upsertRow(discs, 0, storage.GameDisc{Index: 1, File: "/y/b.chd", Name: "B"}, discFile, discBefore)
 	if len(discs) != 3 || discs[1].File != "/y/b.chd" {
 		t.Fatalf("same-basename rescan should update in place: %+v", discs)
 	}
@@ -32,7 +42,7 @@ func TestUpsertDisc(t *testing.T) {
 	// A variant (same product number and disc number, different
 	// filename) is appended, not replaced, and sorts directly after the
 	// disc it shares an Index with.
-	discs = upsertDisc(discs, storage.GameDisc{Index: 0, File: "/x/a (En. Trans).chd", Name: "(En. Trans)"})
+	discs, _ = upsertRow(discs, 0, storage.GameDisc{Index: 0, File: "/x/a (En. Trans).chd", Name: "(En. Trans)"}, discFile, discBefore)
 	if len(discs) != 4 {
 		t.Fatalf("variant should be appended: %+v", discs)
 	}
@@ -41,6 +51,62 @@ func TestUpsertDisc(t *testing.T) {
 	}
 	if discs[2].Index != 1 || discs[3].Index != 2 {
 		t.Fatalf("remaining discs should stay ordered: %+v", discs)
+	}
+}
+
+func TestUpsertRowKeepsSelection(t *testing.T) {
+	// Disc 2 is selected when a translated Disc 1 is found: the selection
+	// stays on Disc 2
+	discs := []storage.GameDisc{{Index: 0, File: "/x/g1.chd"}, {Index: 1, File: "/x/g2.chd"}}
+	discs, sel := upsertRow(discs, 1, storage.GameDisc{Index: 0, File: "/x/g1 (En. Trans).chd"}, discFile, discBefore)
+	if discs[sel].File != "/x/g2.chd" || sel != 2 {
+		t.Errorf("selection = %d (%s), want 2 (g2)", sel, discs[sel].File)
+	}
+
+	// A row added after the selected one leaves the selection as it is
+	discs, sel = upsertRow(discs, 0, storage.GameDisc{Index: 2, File: "/x/g3.chd"}, discFile, discBefore)
+	if sel != 0 || discs[sel].File != "/x/g1.chd" {
+		t.Errorf("selection = %d, want 0", sel)
+	}
+
+	// A replaced row keeps its index and the selection
+	discs, sel = upsertRow(discs, 2, storage.GameDisc{Index: 1, File: "/y/g2.chd"}, discFile, discBefore)
+	if sel != 2 || discs[sel].File != "/y/g2.chd" {
+		t.Errorf("selection = %d (%s), want 2 (/y/g2.chd)", sel, discs[sel].File)
+	}
+
+	// A selection out of range selects the first row
+	if _, sel := upsertRow(discs, 9, storage.GameDisc{Index: 3, File: "/x/g4.chd"}, discFile, discBefore); sel != 0 {
+		t.Errorf("selection = %d, want 0 for a selection out of range", sel)
+	}
+}
+
+func TestUpsertRowCarts(t *testing.T) {
+	names := []string{
+		"/r/Sonic The Hedgehog 2 (World) (Beta) (1992-09-14).7z",
+		"/r/Sonic The Hedgehog 2 (World).7z",
+		"/s/Sonic The Hedgehog 2 (World) (Beta) (~1992-09-xx).7z",
+	}
+	var carts []storage.GameCart
+	sel := 0
+	for _, n := range names {
+		carts, sel = upsertRow(carts, sel, storage.GameCart{File: n}, cartFile, cartBefore)
+	}
+	want := []string{names[1], names[0], names[2]}
+	for i, c := range carts {
+		if c.File != want[i] {
+			t.Fatalf("carts = %v, want file name order %v", carts, want)
+		}
+	}
+	// The first file found stays selected as rows are added before it
+	if carts[sel].File != names[0] {
+		t.Errorf("selected %q, want %q", carts[sel].File, names[0])
+	}
+
+	// The same file name in another directory replaces its row
+	carts, _ = upsertRow(carts, sel, storage.GameCart{File: "/t/Sonic The Hedgehog 2 (World).7z"}, cartFile, cartBefore)
+	if len(carts) != 3 || carts[0].File != "/t/Sonic The Hedgehog 2 (World).7z" {
+		t.Errorf("carts = %v, want the moved file to replace its row", carts)
 	}
 }
 
@@ -327,7 +393,7 @@ func TestProcessCartridgeUsesExistingEntry(t *testing.T) {
 		existing  *storage.GameEntry
 		keepAdded bool
 	}{
-		{"moved library entry", &storage.GameEntry{GameID: key, File: "/old/Game (USA).sms", Favorite: true, PlayTimeSeconds: 90, LastPlayed: 7, Added: 3}, true},
+		{"moved library entry", &storage.GameEntry{GameID: key, Carts: []storage.GameCart{{File: "/old/Game (USA).sms"}}, Favorite: true, PlayTimeSeconds: 90, LastPlayed: 7, Added: 3}, true},
 		{"removed entry", &storage.GameEntry{GameID: key, Favorite: true, PlayTimeSeconds: 90, LastPlayed: 7}, false},
 	}
 	for _, tt := range tests {
@@ -340,8 +406,8 @@ func TestProcessCartridgeUsesExistingEntry(t *testing.T) {
 			if got == nil {
 				t.Fatal("game not found by scan")
 			}
-			if got.File != path {
-				t.Errorf("File = %q, want %q", got.File, path)
+			if len(got.Carts) != 1 || got.Carts[0].File != path {
+				t.Errorf("Carts = %v, want one row for %q", got.Carts, path)
 			}
 			if !got.Favorite || got.PlayTimeSeconds != 90 || got.LastPlayed != 7 || got.GameID != key {
 				t.Errorf("user data not kept: %+v", got)
@@ -407,7 +473,7 @@ func TestProcessCartridgeIdentifier(t *testing.T) {
 			if got == nil {
 				t.Fatalf("game %q not found, got %v", tt.key, games)
 			}
-			if got.GameID != tt.key || got.File != path {
+			if got.GameID != tt.key || len(got.Carts) != 1 || got.Carts[0].File != path {
 				t.Errorf("entry = %+v, want GameID %q File %q", got, tt.key, path)
 			}
 		})
@@ -507,4 +573,168 @@ func TestProcessDiscFormats(t *testing.T) {
 			}
 		})
 	}
+}
+
+// writeCarts writes each named ROM into dir with the given contents and
+// returns their paths in the same order
+func writeCarts(t *testing.T, dir string, roms map[string]string, order []string) []string {
+	t.Helper()
+	paths := make([]string, len(order))
+	for i, name := range order {
+		paths[i] = filepath.Join(dir, name)
+		if err := os.WriteFile(paths[i], []byte(roms[name]), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+	return paths
+}
+
+// cartFiles returns the files of the carts
+func cartFiles(carts []storage.GameCart) []string {
+	files := make([]string, len(carts))
+	for i, c := range carts {
+		files[i] = c.File
+	}
+	return files
+}
+
+func TestProcessCartridgeMergesSameKey(t *testing.T) {
+	dir := t.TempDir()
+	roms := map[string]string{
+		"Sonic The Hedgehog 2 (World) (Beta) (1992-09-14).md": "00001051 beta",
+		"Sonic The Hedgehog 2 (World).md":                     "00001051 retail",
+		"Sonic The Hedgehog 2 (World) (Rev A).md":             "00001051 rev a",
+	}
+	want := []string{
+		filepath.Join(dir, "Sonic The Hedgehog 2 (World).md"),
+		filepath.Join(dir, "Sonic The Hedgehog 2 (World) (Beta) (1992-09-14).md"),
+		filepath.Join(dir, "Sonic The Hedgehog 2 (World) (Rev A).md"),
+	}
+	orders := [][]string{
+		{"Sonic The Hedgehog 2 (World) (Beta) (1992-09-14).md", "Sonic The Hedgehog 2 (World) (Rev A).md", "Sonic The Hedgehog 2 (World).md"},
+		{"Sonic The Hedgehog 2 (World).md", "Sonic The Hedgehog 2 (World) (Rev A).md", "Sonic The Hedgehog 2 (World) (Beta) (1992-09-14).md"},
+	}
+	for _, order := range orders {
+		paths := writeCarts(t, dir, roms, order)
+		s := NewScanner(nil, nil, nil, []string{".md"}, 0, false, nil, testCartridgeIdentifier{}, Sources{})
+		for _, p := range paths {
+			s.processCartridge(p)
+		}
+		games := s.Games()
+		if len(games) != 1 {
+			t.Fatalf("games = %d, want one entry for the key", len(games))
+		}
+		g := games["00001051"]
+		if g == nil {
+			t.Fatalf("entry for key missing: %v", games)
+		}
+		if got := cartFiles(g.Carts); fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("order %v: carts = %v, want %v", order, got, want)
+		}
+		// A new game launches its first file by name
+		if g.SelectedCart != 0 {
+			t.Errorf("order %v: SelectedCart = %d, want 0", order, g.SelectedCart)
+		}
+	}
+}
+
+func TestProcessCartridgeRescanKeepsSelection(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("APPDATA", dir)
+	roms := map[string]string{
+		"Game (World) (Rev A).md": "00001051 rev a",
+		"Game (World).md":         "00001051 retail",
+	}
+	paths := writeCarts(t, dir, roms, []string{"Game (World) (Rev A).md", "Game (World).md"})
+	existing := map[string]*storage.GameEntry{
+		"00001051": {
+			GameID:          "00001051",
+			Carts:           []storage.GameCart{{File: paths[0]}},
+			PlayTimeSeconds: 40,
+			Added:           5,
+		},
+	}
+	s := NewScanner(nil, nil, existing, []string{".md"}, 0, false, nil, testCartridgeIdentifier{}, Sources{})
+	for _, p := range paths {
+		s.processCartridge(p)
+	}
+	g := s.Games()["00001051"]
+	if g == nil || len(g.Carts) != 2 || g.PlayTimeSeconds != 40 || g.Added != 5 {
+		t.Fatalf("entry = %+v, want two carts and user data kept", g)
+	}
+	if g.Carts[0].File != paths[1] || g.Carts[g.SelectedCart].File != paths[0] {
+		t.Errorf("carts = %v selected %d, want the new file first and Rev A still selected", cartFiles(g.Carts), g.SelectedCart)
+	}
+	if existing["00001051"].Carts[0].File != paths[0] || len(existing["00001051"].Carts) != 1 {
+		t.Error("scan changed the existing entry's carts")
+	}
+}
+
+// testMultiDiscIdentifier reads a product number from the start of a
+// disc's first sector and the disc number from the digit after it
+type testMultiDiscIdentifier struct{}
+
+func (testMultiDiscIdentifier) DiscInfo(disc coreif.DiscReader) (coreif.DiscInfo, bool) {
+	sector, err := disc.ReadSector(0)
+	if err != nil {
+		return coreif.DiscInfo{}, false
+	}
+	return coreif.DiscInfo{ProductNumber: string(sector[:8]), DiscNumber: int(sector[8] - '0'), DiscTotal: 2}, true
+}
+
+// writeDisc writes a cue sheet and its bin named name into dir, holding
+// the product number and disc number the test identifier reads, and
+// returns the cue sheet's path
+func writeDisc(t *testing.T, dir, name, product string, number int) string {
+	t.Helper()
+	const sectorSize = 2352
+	bin := make([]byte, 4*sectorSize)
+	copy(bin, fmt.Sprintf("%s%d", product, number))
+	cue := fmt.Sprintf("FILE \"%s.bin\" BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\n", name)
+	if err := os.WriteFile(filepath.Join(dir, name+".bin"), bin, 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	path := filepath.Join(dir, name+".cue")
+	if err := os.WriteFile(path, []byte(cue), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	return path
+}
+
+func TestProcessDiscSelection(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("APPDATA", dir)
+	d2 := writeDisc(t, dir, "Game (USA) (Disc 2)", "T-12345G", 2)
+	d1 := writeDisc(t, dir, "Game (USA) (Disc 1)", "T-12345G", 1)
+	tr := writeDisc(t, dir, "Game (USA) (Disc 1) (En. Trans)", "T-12345G", 1)
+
+	t.Run("new game launches disc 1", func(t *testing.T) {
+		s := NewScanner(nil, nil, nil, nil, 0, true, testMultiDiscIdentifier{}, nil, Sources{})
+		s.processDisc(d2)
+		s.processDisc(d1)
+		g := s.Games()["T-12345G"]
+		if g == nil || len(g.Discs) != 2 || g.Discs[g.SelectedDisc].File != d1 {
+			t.Fatalf("entry = %+v, want disc 1 selected", g)
+		}
+	})
+
+	t.Run("rescan keeps the selected disc", func(t *testing.T) {
+		existing := map[string]*storage.GameEntry{
+			"T-12345G": {
+				GameID:       "T-12345G",
+				Discs:        []storage.GameDisc{{Index: 0, File: d1}, {Index: 1, File: d2}},
+				SelectedDisc: 1,
+			},
+		}
+		s := NewScanner(nil, nil, existing, nil, 0, true, testMultiDiscIdentifier{}, nil, Sources{})
+		s.processDisc(tr)
+		g := s.Games()["T-12345G"]
+		if g == nil || len(g.Discs) != 3 || g.Discs[1].File != tr || g.Discs[g.SelectedDisc].File != d2 {
+			t.Fatalf("entry = %+v, want the translation added and disc 2 still selected", g)
+		}
+	})
 }

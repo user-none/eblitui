@@ -59,7 +59,7 @@ func TestManagerGameAndTitle(t *testing.T) {
 	if got := m.Info(unknown); got.Title != "Some Game" || got.Regions != nil {
 		t.Errorf("Info(unmatched) = %+v", got)
 	}
-	noTitle := &storage.GameEntry{GameID: "NOTITLE", File: "/roms/Other (Europe).zip"}
+	noTitle := &storage.GameEntry{GameID: "NOTITLE", Carts: []storage.GameCart{{File: "/roms/Other (Europe).zip"}}}
 	if got := m.Title(noTitle); got != "Other" {
 		t.Errorf("Title(no metadata title) = %q", got)
 	}
@@ -70,7 +70,7 @@ func TestManagerWithoutProvider(t *testing.T) {
 	if _, ok := m.Game("GS-9001"); ok {
 		t.Error("Game found an entry without a provider")
 	}
-	g := &storage.GameEntry{GameID: "abcd1234", File: "/roms/Sonic (USA).sms"}
+	g := &storage.GameEntry{GameID: "abcd1234", Carts: []storage.GameCart{{File: "/roms/Sonic (USA).sms"}}}
 	if got := m.Info(g); got.Title != "Sonic" || got.Regions != nil {
 		t.Errorf("Info = %+v", got)
 	}
@@ -82,10 +82,10 @@ func TestFallbackName(t *testing.T) {
 		game storage.GameEntry
 		want string
 	}{
-		{"cartridge with tags", storage.GameEntry{File: "/roms/Alex Kidd (Europe) (Rev 1).sms"}, "Alex Kidd"},
+		{"cartridge with tags", storage.GameEntry{Carts: []storage.GameCart{{File: "/roms/Alex Kidd (Europe) (Rev 1).sms"}}}, "Alex Kidd"},
 		{"disc uses first disc", storage.GameEntry{Discs: []storage.GameDisc{{File: "/a/Game (Japan) (Disc 1).cue"}, {File: "/a/Other.cue"}}}, "Game"},
-		{"no tags", storage.GameEntry{File: "/roms/Plain.sms"}, "Plain"},
-		{"dots in name", storage.GameEntry{File: "/roms/Vol. 1 (Japan).chd"}, "Vol. 1"},
+		{"no tags", storage.GameEntry{Carts: []storage.GameCart{{File: "/roms/Plain.sms"}}}, "Plain"},
+		{"dots in name", storage.GameEntry{Carts: []storage.GameCart{{File: "/roms/Vol. 1 (Japan).chd"}}}, "Vol. 1"},
 		{"no file", storage.GameEntry{}, ""},
 	}
 	for _, tc := range tests {

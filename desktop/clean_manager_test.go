@@ -54,8 +54,8 @@ func TestCleanRunCheck(t *testing.T) {
 	present := touchROM(t, roms, "a.sms")
 	gone := filepath.Join(roms, "gone.sms")
 	games := map[string]storage.GameEntry{
-		"present": {GameID: "present", File: present},
-		"lost":    {GameID: "lost", File: gone},
+		"present": {GameID: "present", Carts: []storage.GameCart{{File: present}}},
+		"lost":    {GameID: "lost", Carts: []storage.GameCart{{File: gone}}},
 		"partial": {GameID: "partial", Discs: []storage.GameDisc{{File: present}, {File: gone}}},
 	}
 
@@ -73,7 +73,7 @@ func TestCleanRunCheck(t *testing.T) {
 	if !files["lost"].Missing {
 		t.Error("lost not missing")
 	}
-	if p := files["partial"]; p.Missing || !p.MissingAt(1) || p.MissingAt(0) {
+	if p := files["partial"]; p.Missing || !p.DiscMissingAt(1) || p.DiscMissingAt(0) {
 		t.Errorf("partial = %+v, want only disc 2 missing", p)
 	}
 }
@@ -81,7 +81,7 @@ func TestCleanRunCheck(t *testing.T) {
 func TestCleanRunCancelled(t *testing.T) {
 	r := newCleanRun()
 	r.Cancel()
-	r.check(map[string]storage.GameEntry{"lost": {GameID: "lost", File: filepath.Join(t.TempDir(), "gone")}})
+	r.check(map[string]storage.GameEntry{"lost": {GameID: "lost", Carts: []storage.GameCart{{File: filepath.Join(t.TempDir(), "gone")}}}})
 
 	if res := <-r.done; res != nil {
 		t.Errorf("cancelled run sent %+v, want nil", res)
@@ -116,8 +116,8 @@ func TestCleanManagerRemovesMissing(t *testing.T) {
 	useTempDataDir(t)
 	roms := t.TempDir()
 	lib := storage.DefaultLibrary()
-	lib.AddGame(storage.GameEntry{GameID: "present", File: touchROM(t, roms, "a.sms")})
-	lib.AddGame(storage.GameEntry{GameID: "lost", File: filepath.Join(roms, "gone.sms"), PlayTimeSeconds: 40})
+	lib.AddGame(storage.GameEntry{GameID: "present", Carts: []storage.GameCart{{File: touchROM(t, roms, "a.sms")}}})
+	lib.AddGame(storage.GameEntry{GameID: "lost", Carts: []storage.GameCart{{File: filepath.Join(roms, "gone.sms")}}, PlayTimeSeconds: 40})
 	cm := NewCleanManager(lib, screens.NewScanProgressScreen(), nil, nil)
 
 	if msg := runClean(t, cm, false); msg != "Cleaned 1 game" {
@@ -138,7 +138,7 @@ func TestCleanManagerRemovesMissing(t *testing.T) {
 func TestCleanManagerCancelChangesNothing(t *testing.T) {
 	useTempDataDir(t)
 	lib := storage.DefaultLibrary()
-	lib.AddGame(storage.GameEntry{GameID: "lost", File: filepath.Join(t.TempDir(), "gone.sms")})
+	lib.AddGame(storage.GameEntry{GameID: "lost", Carts: []storage.GameCart{{File: filepath.Join(t.TempDir(), "gone.sms")}}})
 	cm := NewCleanManager(lib, screens.NewScanProgressScreen(), nil, nil)
 
 	if msg := runClean(t, cm, true); msg != "" {
@@ -154,7 +154,7 @@ func TestCleanManagerCancelChangesNothing(t *testing.T) {
 func artworkLibrary(t *testing.T, names ...string) (*storage.Library, string) {
 	t.Helper()
 	lib := storage.DefaultLibrary()
-	lib.AddGame(storage.GameEntry{GameID: "T-1", File: touchROM(t, t.TempDir(), "a.cue")})
+	lib.AddGame(storage.GameEntry{GameID: "T-1", Carts: []storage.GameCart{{File: touchROM(t, t.TempDir(), "a.cue")}}})
 	dir, err := storage.GetGameArtworkDir("T-1")
 	if err != nil {
 		t.Fatal(err)

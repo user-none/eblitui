@@ -24,12 +24,12 @@ func TestGameCount(t *testing.T) {
 
 func TestMergeScanned(t *testing.T) {
 	library := storage.DefaultLibrary()
-	library.AddGame(storage.GameEntry{GameID: "old", File: "/old.sms"})
-	library.AddGame(storage.GameEntry{GameID: "kept", File: "/kept.sms"})
+	library.AddGame(storage.GameEntry{GameID: "old", Carts: []storage.GameCart{{File: "/old.sms"}}})
+	library.AddGame(storage.GameEntry{GameID: "kept", Carts: []storage.GameCart{{File: "/kept.sms"}}})
 
 	found := map[string]*storage.GameEntry{
-		"old": {GameID: "old", File: "/moved.sms"},
-		"new": {GameID: "new", File: "/new.sms"},
+		"old": {GameID: "old", Carts: []storage.GameCart{{File: "/moved.sms"}}},
+		"new": {GameID: "new", Carts: []storage.GameCart{{File: "/new.sms"}}},
 	}
 
 	if got := library.MergeScanned(found); got != 1 {
@@ -38,7 +38,7 @@ func TestMergeScanned(t *testing.T) {
 	if library.GameCount() != 3 {
 		t.Errorf("library games = %d, want 3", library.GameCount())
 	}
-	if g, _ := library.Game("old"); g.File != "/moved.sms" {
+	if g, _ := library.Game("old"); len(g.Carts) != 1 || g.Carts[0].File != "/moved.sms" {
 		t.Errorf("old entry = %+v, want replaced by the scanned entry", g)
 	}
 	if !library.HasGame("new") || !library.HasGame("kept") {

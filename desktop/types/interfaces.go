@@ -61,7 +61,8 @@ type ScreenCallback interface {
 	OpenFilePicker(req FilePickerRequest)
 	// LaunchGame starts a game. discIndex selects which disc of a
 	// multi-disc game to launch; -1 uses the entry's remembered
-	// SelectedDisc. Ignored for single-disc and cartridge games.
+	// SelectedDisc. Ignored for single-disc and cartridge games; a
+	// cartridge game launches its remembered SelectedCart.
 	LaunchGame(gameID string, resume bool, discIndex int)
 	Exit()
 	GetWindowWidth() int             // For responsive layout calculations

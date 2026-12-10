@@ -87,7 +87,7 @@ func TestLoadRemovedGamesSanitizes(t *testing.T) {
 	useTempDataDir(t)
 	if err := SaveRemovedGames(&RemovedGames{Games: map[string]*GameEntry{
 		"a/b": {GameID: "a/b", PlayTimeSeconds: 10},
-		"c":   {GameID: "c", File: "/roms/c.sms", Discs: []GameDisc{{File: "/roms/c.chd"}}, SelectedDisc: 2, PlayTimeSeconds: -5, Added: 100},
+		"c":   {GameID: "c", Carts: []GameCart{{File: "/roms/c.sms"}}, SelectedCart: 1, Discs: []GameDisc{{File: "/roms/c.chd"}}, SelectedDisc: 2, PlayTimeSeconds: -5, Added: 100},
 	}}); err != nil {
 		t.Fatalf("SaveRemovedGames: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestLoadRemovedGamesSanitizes(t *testing.T) {
 	if g == nil {
 		t.Fatal("entry c missing")
 	}
-	if g.File != "" || g.Discs != nil || g.SelectedDisc != 0 || g.Added != 0 {
+	if g.Carts != nil || g.SelectedCart != 0 || g.Discs != nil || g.SelectedDisc != 0 || g.Added != 0 {
 		t.Errorf("files and added time not stripped: %+v", g)
 	}
 	if g.PlayTimeSeconds != 0 {
@@ -114,13 +114,13 @@ func TestLoadRemovedGamesSanitizes(t *testing.T) {
 func TestRemoveGamesMovesUserData(t *testing.T) {
 	useTempDataDir(t)
 	lib := loadPersistedLibrary(t)
-	lib.AddGame(GameEntry{GameID: "aaaa", File: "/roms/a.sms", ConsoleID: 7, Favorite: true, PlayTimeSeconds: 120, LastPlayed: 50, Added: 10})
+	lib.AddGame(GameEntry{GameID: "aaaa", Carts: []GameCart{{File: "/roms/a.sms"}}, ConsoleID: 7, Favorite: true, PlayTimeSeconds: 120, LastPlayed: 50, Added: 10})
 	lib.AddGame(GameEntry{
 		GameID:       "T-1",
 		Discs:        []GameDisc{{Index: 0, File: "/roms/d1.chd"}, {Index: 1, File: "/roms/d2.chd"}},
 		SelectedDisc: 1,
 	})
-	lib.AddGame(GameEntry{GameID: "keep", File: "/roms/k.sms"})
+	lib.AddGame(GameEntry{GameID: "keep", Carts: []GameCart{{File: "/roms/k.sms"}}})
 
 	if err := lib.RemoveGames("aaaa", "T-1", "unknown"); err != nil {
 		t.Fatalf("RemoveGames: %v", err)
@@ -146,8 +146,8 @@ func TestRemoveGamesMovesUserData(t *testing.T) {
 	if a == nil || !a.Favorite || a.PlayTimeSeconds != 120 || a.LastPlayed != 50 || a.ConsoleID != 7 {
 		t.Errorf("removed aaaa = %+v, want user data kept", a)
 	}
-	if a != nil && (a.File != "" || a.Added != 0) {
-		t.Errorf("removed aaaa File %q Added %d, want both cleared", a.File, a.Added)
+	if a != nil && (a.Carts != nil || a.Added != 0) {
+		t.Errorf("removed aaaa Carts %v Added %d, want both cleared", a.Carts, a.Added)
 	}
 	d := removed.Games["T-1"]
 	if d == nil || d.Discs != nil || d.SelectedDisc != 0 {
@@ -158,8 +158,8 @@ func TestRemoveGamesMovesUserData(t *testing.T) {
 func TestRemoveGamesKeepsEarlierRemovals(t *testing.T) {
 	useTempDataDir(t)
 	lib := DefaultLibrary()
-	lib.AddGame(GameEntry{GameID: "a", File: "/roms/a.sms"})
-	lib.AddGame(GameEntry{GameID: "b", File: "/roms/b.sms"})
+	lib.AddGame(GameEntry{GameID: "a", Carts: []GameCart{{File: "/roms/a.sms"}}})
+	lib.AddGame(GameEntry{GameID: "b", Carts: []GameCart{{File: "/roms/b.sms"}}})
 
 	if err := lib.RemoveGames("a"); err != nil {
 		t.Fatalf("RemoveGames a: %v", err)
@@ -181,7 +181,7 @@ func TestRemoveGamesOverwritesCorruptRemovedFile(t *testing.T) {
 	useTempDataDir(t)
 	writeCorruptRemoved(t)
 	lib := DefaultLibrary()
-	lib.AddGame(GameEntry{GameID: "a", File: "/roms/a.sms"})
+	lib.AddGame(GameEntry{GameID: "a", Carts: []GameCart{{File: "/roms/a.sms"}}})
 
 	if err := lib.RemoveGames("a"); err != nil {
 		t.Fatalf("RemoveGames: %v", err)
@@ -211,7 +211,7 @@ func TestDropRestoredGames(t *testing.T) {
 		t.Fatalf("SaveRemovedGames: %v", err)
 	}
 	lib := DefaultLibrary()
-	lib.AddGame(GameEntry{GameID: "back", File: "/roms/back.sms"})
+	lib.AddGame(GameEntry{GameID: "back", Carts: []GameCart{{File: "/roms/back.sms"}}})
 
 	if err := lib.dropRestoredGames(); err != nil {
 		t.Fatalf("dropRestoredGames: %v", err)

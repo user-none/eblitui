@@ -68,7 +68,7 @@ const (
 // when the core has none. cheatBigEndian is the byte order of the core's
 // memory, which cheats are converted to. coreOptions are the core's
 // options, of which the Settings page lists the per game ones.
-func NewDetailScreen(callback ScreenCallback, library *storage.Library, config *storage.Config, achievementManager *achievements.Manager, defaultConsoleID int, cheatSystem cheats.System, cheatSpaces cheats.Spaces, cheatProvider content.CheatsSource, cheatBigEndian bool, coreOptions []coreif.CoreOption) *DetailScreen {
+func NewDetailScreen(callback ScreenCallback, library *storage.Library, config *storage.Config, achievementManager *achievements.Manager, defaultConsoleID int, productKeys bool, cheatSystem cheats.System, cheatSpaces cheats.Spaces, cheatProvider content.CheatsSource, cheatBigEndian bool, coreOptions []coreif.CoreOption) *DetailScreen {
 	s := &DetailScreen{
 		callback: callback,
 		library:  library,
@@ -76,7 +76,7 @@ func NewDetailScreen(callback ScreenCallback, library *storage.Library, config *
 	}
 	s.InitBase()
 	s.art = detail.NewImageLoader(func() { s.callback.RequestRebuild() })
-	s.overviewPage = detail.NewOverviewSection(callback, library, achievementManager, defaultConsoleID, s.contentWidth)
+	s.overviewPage = detail.NewOverviewSection(callback, library, achievementManager, defaultConsoleID, productKeys, s.contentWidth)
 
 	s.artworkPage = detail.NewArtworkSection(callback)
 
@@ -220,11 +220,14 @@ func (s *DetailScreen) Build() *widget.Container {
 		s.RegisterFocusButton("resume", resumeButton)
 		buttonContainer.AddChild(resumeButton)
 	} else {
-		// No file at all removes the game; a missing selected disc
-		// removes that disc
-		label, handler := "Remove Disc", s.removeSelectedDisc
-		if s.files.Missing {
+		// No file at all removes the game; a missing selected disc or
+		// cartridge file removes that row
+		label, handler := "Remove Cartridge", s.removeSelectedFile
+		switch {
+		case s.files.Missing:
 			label, handler = "Remove from Library", s.removeGame
+		case len(s.game.Discs) > 0:
+			label = "Remove Disc"
 		}
 		removeButton := widgets.TextButton(label, style.ButtonPaddingMedium, func(args *widget.ButtonClickedEventArgs) {
 			handler()
@@ -413,10 +416,10 @@ func (s *DetailScreen) EnsureFocusedVisible(focused widget.Focuser) {
 	s.BaseScreen.EnsureFocusedVisible(focused, nil)
 }
 
-// playable reports whether the selected disc, or the cartridge, has its
-// file. When it does not, the toolbar offers Remove in place of Play.
+// playable reports whether the selected disc or cartridge file is
+// present. When it is not, the toolbar offers Remove in place of Play.
 func (s *DetailScreen) playable() bool {
-	return !s.files.MissingAt(s.game.SelectedDiscIndex())
+	return !s.files.SelectedMissing(s.game)
 }
 
 // actionKey returns the focus key of the toolbar action: Play, or Remove
@@ -447,10 +450,14 @@ func (s *DetailScreen) removeGame() {
 	s.callback.SwitchToLibrary()
 }
 
-// removeSelectedDisc removes the selected disc, whose file is missing, and
-// refreshes the screen for the remaining discs
-func (s *DetailScreen) removeSelectedDisc() {
-	s.library.RemoveDisc(s.game.GameID, s.game.SelectedDiscIndex())
+// removeSelectedFile removes the selected disc or cartridge row, whose
+// file is missing, and refreshes the screen for the remaining rows
+func (s *DetailScreen) removeSelectedFile() {
+	if len(s.game.Discs) > 0 {
+		s.library.RemoveDisc(s.game.GameID, s.game.SelectedDiscIndex())
+	} else {
+		s.library.RemoveCart(s.game.GameID, s.game.SelectedCartIndex())
+	}
 	s.refreshGame()
 	s.files = s.game.CheckFiles()
 	s.overviewPage.SetGame(s.game, s.files)

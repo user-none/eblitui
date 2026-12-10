@@ -247,6 +247,7 @@ type GameInfo func(game *GameEntry) GameKeys
 // clone returns a copy of g that shares nothing with it.
 func (g *GameEntry) clone() GameEntry {
 	c := *g
+	c.Carts = append([]GameCart(nil), g.Carts...)
 	c.Discs = append([]GameDisc(nil), g.Discs...)
 	return c
 }
@@ -322,6 +323,11 @@ func (lib *Library) ToggleFavorite(gameID string) bool {
 	return favorite
 }
 
+// SetSelectedCart sets the cartridge file the game launches with.
+func (lib *Library) SetSelectedCart(gameID string, idx int) {
+	lib.update(gameID, func(g *GameEntry) { g.SelectedCart = idx })
+}
+
 // SetSelectedDisc sets the disc the game launches with.
 func (lib *Library) SetSelectedDisc(gameID string, idx int) {
 	lib.update(gameID, func(g *GameEntry) { g.SelectedDisc = idx })
@@ -335,6 +341,11 @@ func (lib *Library) SetLastPlayed(gameID string, unix int64) {
 // AddPlayTime adds seconds to the game's total play time.
 func (lib *Library) AddPlayTime(gameID string, seconds int64) {
 	lib.update(gameID, func(g *GameEntry) { g.PlayTimeSeconds += seconds })
+}
+
+// RemoveCart removes the game's Carts row at idx; see GameEntry.RemoveCart.
+func (lib *Library) RemoveCart(gameID string, idx int) {
+	lib.update(gameID, func(g *GameEntry) { g.RemoveCart(idx) })
 }
 
 // RemoveDisc removes the game's Discs row at idx; see GameEntry.RemoveDisc.

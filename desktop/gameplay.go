@@ -248,6 +248,7 @@ type gameLaunch struct {
 	game      *storage.GameEntry // gameplay's own copy of the entry
 	resume    bool
 	discIndex int // index into game.Discs, for a disc game
+	cartIndex int // index into game.Carts, for a cartridge game
 	cfg       storage.ConfigData
 	overrides *storage.OverrideSettings
 
@@ -273,6 +274,11 @@ type gameLaunch struct {
 	begin  chan bool           // true to run frames, false to exit
 }
 
+// romFile returns the path of the cartridge file the launch loads
+func (l *gameLaunch) romFile() string {
+	return l.game.Carts[l.cartIndex].File
+}
+
 // setStage stores the launch's own stage for the loading screen.
 func (l *gameLaunch) setStage(stage string) {
 	l.stage.Store(&coreif.Progress{Stage: stage})
@@ -289,7 +295,8 @@ type launchFailure struct {
 // whether it began. The game is not running when it returns: PollLaunch
 // reports when it is. discIndex selects which disc of a multi-disc game to
 // launch; -1, or any index out of range, uses the entry's remembered
-// SelectedDisc. Ignored for single-disc and cartridge games.
+// SelectedDisc. Ignored for single-disc and cartridge games; a cartridge
+// game launches its remembered SelectedCart.
 func (gm *GameplayManager) Launch(gameID string, resume bool, discIndex int) bool {
 	cfg := gm.config.Values()
 
@@ -313,18 +320,11 @@ func (gm *GameplayManager) Launch(gameID string, resume bool, discIndex int) boo
 		result:    make(chan *launchFailure, 1),
 		begin:     make(chan bool, 1),
 	}
-	if gm.systemInfo.Disc {
-		// Resolve which disc to load. Disc games carry a Discs list and
-		// SelectedDisc is the slice index into it; a discIndex out of
-		// range, such as -1, uses the remembered SelectedDisc.
-		if len(entry.Discs) == 0 {
-			gm.notification.ShowDefault("Failed to load disc")
-			return false
-		}
-		l.discIndex = entry.SelectedDiscIndex()
-		if discIndex >= 0 && discIndex < len(entry.Discs) {
-			l.discIndex = discIndex
-		}
+	var failure string
+	l.discIndex, l.cartIndex, failure = launchIndexes(&entry, gm.systemInfo.Disc, discIndex)
+	if failure != "" {
+		gm.notification.ShowDefault(failure)
+		return false
 	}
 
 	l.emu = gm.factory.CreateEmulator()
@@ -333,6 +333,27 @@ func (gm *GameplayManager) Launch(gameID string, resume bool, discIndex int) boo
 	gm.emuDone = make(chan struct{})
 	go gm.emulationLoop(l)
 	return true
+}
+
+// launchIndexes returns the Discs index and the Carts index of the game
+// file to launch, or the message to show when the game has no file of the
+// system's medium. A disc system launches from Discs: discIndex when it is
+// in range, otherwise the remembered SelectedDisc. A cartridge system
+// launches the remembered SelectedCart from Carts.
+func launchIndexes(entry *storage.GameEntry, disc bool, discIndex int) (discIdx, cartIdx int, failure string) {
+	if disc {
+		if len(entry.Discs) == 0 {
+			return 0, 0, "Failed to load disc"
+		}
+		if discIndex >= 0 && discIndex < len(entry.Discs) {
+			return discIndex, 0, ""
+		}
+		return entry.SelectedDiscIndex(), 0, ""
+	}
+	if len(entry.Carts) == 0 {
+		return 0, 0, "Failed to load ROM"
+	}
+	return 0, entry.SelectedCartIndex(), ""
 }
 
 // PollLaunch reports on the launch Launch began. done is set once the launch
@@ -428,7 +449,7 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 		emu.SetDisc(disc)
 	} else {
 		l.setStage("Loading ROM")
-		data, _, err := romloader.Load(l.game.File, gm.systemInfo.Extensions)
+		data, _, err := romloader.Load(l.romFile(), gm.systemInfo.Extensions)
 		if err != nil {
 			return &launchFailure{"Failed to load ROM", err}
 		}
@@ -617,7 +638,7 @@ func (gm *GameplayManager) loadAchievements(l *gameLaunch) bool {
 	if gm.systemInfo.Disc {
 		err = am.LoadGameFromDisc(l.disc, consoleID)
 	} else {
-		err = am.LoadGame(l.romData, l.game.File, "", consoleID)
+		err = am.LoadGame(l.romData, l.romFile(), "", consoleID)
 	}
 	if err != nil {
 		log.Printf("Failed to load achievements: %v", err)
@@ -643,6 +664,10 @@ func (gm *GameplayManager) finishLaunch(l *gameLaunch) {
 		// Persist the chosen disc so it is remembered next launch.
 		gm.library.SetSelectedDisc(gameID, l.discIndex)
 		game.SelectedDisc = l.discIndex
+	} else {
+		// Persist the launched file so it is remembered next launch.
+		gm.library.SetSelectedCart(gameID, l.cartIndex)
+		game.SelectedCart = l.cartIndex
 	}
 
 	// Resolve the game shaders, with the game's overrides of the global

@@ -58,13 +58,16 @@ func (m *MetadataManager) Info(game *storage.GameEntry) storage.GameKeys {
 }
 
 // FallbackName returns a name for a library entry without metadata: the
-// file name of its first disc, or its cartridge file, without the extension
-// and anything from the first " (" on. Returns "" when the entry has no
-// file.
+// file name of its first disc, or of its first cartridge file, without the
+// extension and anything from the first " (" on. Returns "" when the entry
+// has no file.
 func FallbackName(game *storage.GameEntry) string {
-	file := game.File
-	if len(game.Discs) > 0 {
+	var file string
+	switch {
+	case len(game.Discs) > 0:
 		file = game.Discs[0].File
+	case len(game.Carts) > 0:
+		file = game.Carts[0].File
 	}
 	if file == "" {
 		return ""

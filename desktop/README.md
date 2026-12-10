@@ -74,12 +74,18 @@ The app is a state machine that transitions between screens:
 - Scan directories for ROMs, keyed by the product number for disc games
     and cartridges if they have product numbers. Otherwise, cartridges by
     CRC32.
+- Every file with the same key belongs to one library entry: the discs of
+    a disc game, or the cartridge files of a cartridge game (such as
+    revisions, compilation builds, and prototypes that share a product
+    number). The detail Overview page lists them when there is more than
+    one, and the selected disc or cartridge file is the one launched and
+    remembered.
 - Game metadata (title, region, developer, and more) from the emulator's
   `Metadata` source, looked up when shown; the library stores none of it,
   and a game without metadata shows its file name
 - Artwork downloaded during library scans from the emulator's artwork site
   (`Emulator.Artwork`): the site's `index.json` lists each game ID's images
-  (front and back covers, discs, flyers, posters) with the values that tell
+  (front and back covers, discs, carts, flyers, posters) with the values that tell
   images of one type apart (disc number, region, variant letter), and their
   size, CRC-32, and SHA-256. The index is used only when `index.sig` holds
   a valid signature by one of the artwork `Keys`; otherwise no artwork is
@@ -295,9 +301,9 @@ a version 1 library's save slots are moved there on first load. Library
 entries hold a game's ID, files, and user data only; a version 2
 library's metadata fields are dropped on first load.
 
-Scanning never removes games. The detail screen offers Remove Disc when
-the selected disc's file is missing and Remove from Library when every
-file of the game is missing. Clean Library in settings does both for the
+Scanning never removes games. The detail screen offers Remove Disc or
+Remove Cartridge when the selected disc's or cartridge's file is missing
+and Remove from Library when every file of the game is missing. Clean Library in settings does both for the
 whole library. A removed game's entry, without its file locations and
 added time, moves to `removed.json`, and a scan that finds the game again
 restores its play time, favorite, and other user data. An unreadable

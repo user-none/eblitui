@@ -169,6 +169,13 @@ func cartridgeIdentifier(f coreif.CoreFactory) coreif.CartridgeIdentifier {
 	return c
 }
 
+// productKeys reports whether game keys are product numbers: discs are
+// keyed by product number, and cartridges are when the core identifies
+// them, otherwise by CRC32
+func (a *App) productKeys() bool {
+	return a.systemInfo.Disc || cartridgeIdentifier(a.factory) != nil
+}
+
 // memoryAccess reports whether the core's emulator implements
 // coreif.Memory and coreif.GameROM. They are emulator interfaces, so a
 // temporary emulator is created to check them and closed without being
@@ -588,7 +595,7 @@ func (a *App) toggleFullscreen() {
 // initScreens creates all screen instances
 func (a *App) initScreens() {
 	a.libraryScreen = screens.NewLibraryScreen(a, a.library, a.config, a.updates())
-	a.detailScreen = screens.NewDetailScreen(a, a.library, a.config, a.achievementManager, a.emu.RetroAchievementsConsoleID, a.cheatSystem(), a.cheatSpaces(), a.emu.Cheats, a.systemInfo.BigEndianMemory, a.systemInfo.CoreOptions)
+	a.detailScreen = screens.NewDetailScreen(a, a.library, a.config, a.achievementManager, a.emu.RetroAchievementsConsoleID, a.productKeys(), a.cheatSystem(), a.cheatSpaces(), a.emu.Cheats, a.systemInfo.BigEndianMemory, a.systemInfo.CoreOptions)
 	a.settingsScreen = screens.NewSettingsScreen(a, a.library, a.config, a.achievementManager, a.systemInfo.SerializeSize, a.systemInfo, a.emu.Name, a.emu.Version, a.emu.Icon, a.updates())
 	a.scanScreen = screens.NewScanProgressScreen()
 	a.errorScreen = screens.NewErrorScreen(a, a.errorFile, a.errorPath, a.handleDeleteAndContinue)
@@ -1362,7 +1369,8 @@ func (a *App) SwitchToCleanProgress() {
 
 // LaunchGame starts the emulator with the specified game. discIndex
 // selects the disc of a multi-disc game; -1 uses the remembered
-// SelectedDisc. Ignored for single-disc and cartridge games.
+// SelectedDisc. Ignored for single-disc and cartridge games; a cartridge
+// game launches its remembered SelectedCart.
 //
 // Starting a game can take seconds, so the loading screen shows until the
 // game is ready to play. A launch that fails returns to the screen it began

@@ -175,7 +175,8 @@ func (lib *Library) dropRestoredGames() error {
 // locations, and its added time so a restored game is added when it is
 // found again
 func stripRemoved(game *GameEntry) {
-	game.File = ""
+	game.Carts = nil
+	game.SelectedCart = 0
 	game.Discs = nil
 	game.SelectedDisc = 0
 	game.Added = 0
