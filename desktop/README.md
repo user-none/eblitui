@@ -44,7 +44,7 @@ around the core:
 | `DataDirName` | Data directory name (see Data Storage) |
 | `Icon` | PNG, JPEG, or WebP icon for the window and About |
 | `RetroAchievementsConsoleID` | The console's RetroAchievements ID; 0 turns achievements off |
-| `CheatFormat` | The `cheats` system whose code formats the emulator's cheats use (e.g. `"saturn"`); empty turns cheats off |
+| `CheatFormat` | The `cheats` system whose code formats the emulator's cheats use (e.g. `"saturn"`, `"mega drive"`); empty turns cheats off |
 | `Update` | Where releases are published, the running version, and the update signing public keys (`algorithm:base64`); nil or no keys turns update checks off |
 | `Artwork` | The artwork site's HTTPS base URL and the public keys (`algorithm:base64`) trusted to sign its index; nil turns artwork downloads off |
 | `Metadata` | Source of game metadata (`content.MetadataSource`); nil shows file names only |
@@ -157,23 +157,39 @@ sparse. The intensity and duration of rumble can be inconsistent between games.
 ### Cheats
 
 The detail screen's Cheats page lists a game's cheats with an On/Off
-toggle each. Cheats are applied between emulated frames through the
-core's memory interface, so they take effect without changing the core.
+toggle each, with the format of each cheat's codes (such as "Game Genie")
+next to its code. RAM cheats are applied between emulated frames through
+the core's memory interface. ROM cheats, such as Game Genie codes, are
+written once through `coreif.GameROM` after `SetRom` and before `Start`,
+so they are in place when the game starts.
 
 Database cheats come from the emulator's `Cheats` source, looked up by
 the game's ID: a name and a code string per cheat, decoded the same way
 as custom cheats. Cheats whose code cannot be decoded or converted to the
-core's memory byte order are hidden, and the master code is not applied.
-Every cheat starts off.
+core's memory byte order, or that need ROM access the core does not
+have, are hidden. The master code is not listed. It is applied only when
+the source marks it required (`master_code_required`), and then only
+when an enabled cheat changes ROM, for games that reject a changed ROM
+without it; the Cheats page then notes that it is applied. Every cheat
+starts off.
 
 Custom cheats are added on the Cheats page with a name and a code
 string. Codes can be pasted with several codes separated by spaces, "+",
-or new lines. Duplicate codes are rejected, and a custom cheat whose code
-no longer parses shows why in place of its code.
+or new lines. The format of each code is detected from the code itself.
+Mega Drive codes are stored and shown in the form they are written in,
+whatever separators and case they were entered with: Game Genie as
+`XXXX-XXXX` and Pro Action Replay as `AAAAAA:VVVV`, separated by spaces.
+Duplicate codes are rejected, and a custom cheat whose code no longer
+parses, or that needs ROM access the core does not have, shows why in
+place of its code.
 
 Cheat support is available when the core implements `coreif.Memory` and
-the emulator's `CheatFormat` names a system the `cheats` package knows.
-Currently that is `"saturn"` (Action Replay codes).
+the emulator's `CheatFormat` names a system the `cheats` package knows:
+
+| `CheatFormat` | Code formats |
+|---|---|
+| `"saturn"` | Action Replay |
+| `"mega drive"` | Game Genie (needs `coreif.GameROM`), Pro Action Replay (RAM, and ROM with `coreif.GameROM`) |
 
 ### Per-Game Settings
 

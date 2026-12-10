@@ -12,19 +12,51 @@ import (
 	"github.com/user-none/eblitui/desktop/storage"
 )
 
-// CheatEngine applies a game's enabled cheats to memory. Apply runs once
-// per emulated frame, between frames, while the emulation is stopped.
+// CheatEngine applies the RAM ops of a game's enabled cheats to memory.
+// Apply runs once per emulated frame, between frames, while the emulation
+// is stopped. ROM ops are written once before the game starts
+// (writeROMCheats) and are not kept.
 type CheatEngine struct {
-	ops [][]cheats.Op // ops of each enabled cheat
+	ops [][]cheats.Op // RAM ops of each enabled cheat that has any
 }
 
-// NewCheatEngine creates an engine for the given cheats' ops.
+// NewCheatEngine creates an engine for the given cheats' RAM ops, or
+// returns nil when none of them has a RAM op.
 func NewCheatEngine(list []cheats.Cheat) *CheatEngine {
 	e := &CheatEngine{}
 	for _, c := range list {
-		e.ops = append(e.ops, c.Ops)
+		var ram []cheats.Op
+		for _, op := range c.Ops {
+			if op.Space != cheats.SpaceROM {
+				ram = append(ram, op)
+			}
+		}
+		if len(ram) > 0 {
+			e.ops = append(e.ops, ram)
+		}
+	}
+	if len(e.ops) == 0 {
+		return nil
 	}
 	return e
+}
+
+// writeROMCheats writes the ROM ops of the given cheats through rom, in
+// order, so a later cheat that patches the same address wins. A write the
+// core does not complete is logged.
+func writeROMCheats(rom coreif.GameROM, list []cheats.Cheat) {
+	for _, c := range list {
+		for _, op := range c.Ops {
+			if op.Space != cheats.SpaceROM || op.Kind != cheats.OpSet {
+				continue
+			}
+			var buf [4]byte
+			b := cheatValueBytes(&buf, op, op.Value)
+			if n := rom.WriteROM(op.Addr, b); n != uint32(len(b)) {
+				log.Printf("Cheat %q: ROM write at %06X wrote %d of %d bytes", c.Name, op.Addr, n, len(b))
+			}
+		}
+	}
 }
 
 // Apply runs every cheat's ops in order. A compare op that fails skips
@@ -87,10 +119,8 @@ func readCheatValue(mem coreif.Memory, op cheats.Op) uint32 {
 	return maskedValue(op, v)
 }
 
-// writeCheatValue writes v to memory as op.Size bytes in the op's byte
-// order. For a 1-byte op only the mask bits change.
-func writeCheatValue(mem coreif.Memory, op cheats.Op, v uint32) {
-	var buf [4]byte
+// cheatValueBytes returns v as op.Size bytes of buf in the op's byte order.
+func cheatValueBytes(buf *[4]byte, op cheats.Op, v uint32) []byte {
 	b := buf[:op.Size]
 	for i := range b {
 		if op.BigEndian {
@@ -99,6 +129,14 @@ func writeCheatValue(mem coreif.Memory, op cheats.Op, v uint32) {
 			b[i] = byte(v >> (8 * i))
 		}
 	}
+	return b
+}
+
+// writeCheatValue writes v to memory as op.Size bytes in the op's byte
+// order. For a 1-byte op only the mask bits change.
+func writeCheatValue(mem coreif.Memory, op cheats.Op, v uint32) {
+	var buf [4]byte
+	b := cheatValueBytes(&buf, op, v)
 
 	if op.Size == 1 && op.Mask != 0xFF {
 		var cur [1]byte
@@ -117,10 +155,13 @@ func writeCheatValue(mem coreif.Memory, op cheats.Op, v uint32) {
 	}
 }
 
-// loadCheatEngine builds the engine for a game's enabled cheats, custom
-// and database, or returns nil when none apply. Cheats are parsed in the
-// core's byte order and only those that can be applied are used.
-func (gm *GameplayManager) loadCheatEngine(gameID string) *CheatEngine {
+// loadCheats loads a game's enabled cheats, custom and database, and the
+// game's required master code when any of them changes ROM, writes their
+// ROM ops to emu, and returns the engine for their RAM ops, or nil when
+// there are none. Cheats are parsed in the core's byte order and only
+// those the core can apply are used. It runs after SetRom and the core
+// options and before Start, so ROM cheats are in place at power on.
+func (gm *GameplayManager) loadCheats(gameID string, emu coreif.Emulator) *CheatEngine {
 	if gm.cheatSystem == 0 {
 		return nil
 	}
@@ -134,10 +175,14 @@ func (gm *GameplayManager) loadCheatEngine(gameID string) *CheatEngine {
 		return nil
 	}
 
-	set := gamecheats.Load(gameID, gm.cheatsSource, settings, gm.cheatSystem, gm.systemInfo.BigEndianMemory)
+	set := gamecheats.Load(gameID, gm.cheatsSource, settings, gm.cheatSystem, gm.systemInfo.BigEndianMemory, gm.cheatSpaces)
 	enabled := set.Enabled(settings)
 	if len(enabled) == 0 {
 		return nil
 	}
-	return NewCheatEngine(enabled)
+	applied := set.Applied(enabled)
+	if rom, ok := emu.(coreif.GameROM); ok {
+		writeROMCheats(rom, applied)
+	}
+	return NewCheatEngine(applied)
 }

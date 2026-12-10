@@ -20,7 +20,8 @@ type Emulator struct {
 	RetroAchievementsConsoleID int
 
 	// CheatFormat names the cheats package system whose code formats the
-	// emulator's cheats use, such as "saturn"; "" turns cheats off.
+	// emulator's cheats use, such as "saturn" or "mega drive"; "" turns
+	// cheats off.
 	CheatFormat string
 
 	Update  *UpdateConfig  // where releases are published; nil or no keys turns update checks off

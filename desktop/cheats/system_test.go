@@ -15,9 +15,18 @@ func TestSystemFromName(t *testing.T) {
 }
 
 func TestSystemFromNameUnknown(t *testing.T) {
-	for _, name := range []string{"", "Sega Mega Drive", "Sega - Saturn", "sat"} {
+	for _, name := range []string{"", "Sega Master System", "Sega - Saturn", "sat", "megadrive"} {
 		if sys, err := SystemFromName(name); err == nil {
 			t.Errorf("%q: got %v, want an error", name, sys)
+		}
+	}
+}
+
+func TestSystemFromNameMegaDrive(t *testing.T) {
+	for _, name := range []string{"mega drive", "Mega Drive", "Sega Mega Drive", "genesis", "Sega Genesis", " GENESIS "} {
+		sys, err := SystemFromName(name)
+		if err != nil || sys != SystemMegaDrive {
+			t.Errorf("%q: got %v, %v; want SystemMegaDrive", name, sys, err)
 		}
 	}
 }

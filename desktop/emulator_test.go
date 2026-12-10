@@ -55,3 +55,23 @@ func TestCheatSystem(t *testing.T) {
 		}
 	}
 }
+
+func TestCheatSpaces(t *testing.T) {
+	ram := cheats.SpaceSet(cheats.SpaceBus, cheats.SpaceFlat)
+	tests := []struct {
+		name            string
+		memory, gameROM bool
+		want            cheats.Spaces
+	}{
+		{"memory and ROM", true, true, cheats.SpaceSet(cheats.SpaceBus, cheats.SpaceFlat, cheats.SpaceROM)},
+		{"memory only", true, false, ram},
+		{"ROM only", false, true, 0},
+		{"neither", false, false, 0},
+	}
+	for _, tt := range tests {
+		a := &App{hasMemory: tt.memory, hasGameROM: tt.gameROM}
+		if got := a.cheatSpaces(); got != tt.want {
+			t.Errorf("%s: cheatSpaces = %08b, want %08b", tt.name, got, tt.want)
+		}
+	}
+}

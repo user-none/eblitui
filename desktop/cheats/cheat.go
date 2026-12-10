@@ -18,7 +18,44 @@ const (
 	// SpaceFlat addresses are offsets into the system's flat memory
 	// layout. No decoder produces this space today; the engine applies it.
 	SpaceFlat
+	// SpaceROM addresses are cartridge ROM bus addresses, for codes that
+	// patch ROM such as Game Genie codes. Only OpSet ops use this space,
+	// and never after a compare op; they are written once before the game
+	// starts.
+	SpaceROM
 )
+
+// Spaces is a set of address spaces.
+type Spaces uint8
+
+// SpaceSet returns the set of the given spaces.
+func SpaceSet(spaces ...Space) Spaces {
+	var s Spaces
+	for _, sp := range spaces {
+		s |= 1 << sp
+	}
+	return s
+}
+
+// Has reports whether sp is in the set.
+func (s Spaces) Has(sp Space) bool {
+	return s&(1<<sp) != 0
+}
+
+// ErrNotSupported is returned by CheckSpaces for a cheat with an op in an
+// address space the core cannot access.
+var ErrNotSupported = errors.New("not supported by this emulator")
+
+// CheckSpaces returns ErrNotSupported when any of c's ops is in an
+// address space that is not in supported.
+func CheckSpaces(c Cheat, supported Spaces) error {
+	for _, op := range c.Ops {
+		if !supported.Has(op.Space) {
+			return ErrNotSupported
+		}
+	}
+	return nil
+}
 
 // OpKind is what an operation does. A compare kind gates the op after it
 // in the same cheat. Only OpSet and OpIfEqual are produced by a decoder
@@ -55,8 +92,11 @@ type Cheat struct {
 	Code string
 	// ID identifies the cheat independent of its name and position: the
 	// normalized code string.
-	ID  string
-	Ops []Op
+	ID string
+	// Formats are the display names of the code formats the cheat's codes
+	// were decoded with, in order of first use, such as "Game Genie".
+	Formats []string
+	Ops     []Op
 }
 
 // toByteOrder converts ops in place from memory stored in one byte order

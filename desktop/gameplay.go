@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"log"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -103,6 +104,7 @@ type GameplayManager struct {
 	// cheatEngine applies the game's enabled cheats each frame, nil when
 	// none are on.
 	cheatSystem  cheats.System
+	cheatSpaces  cheats.Spaces // address spaces the core can access
 	cheatsSource content.CheatsSource
 	cheatEngine  *CheatEngine
 
@@ -153,6 +155,7 @@ func NewGameplayManager(
 	config *storage.Config,
 	achievementManager *achievements.Manager,
 	cheatSystem cheats.System,
+	cheatSpaces cheats.Spaces,
 	cheatsSource content.CheatsSource,
 	rumbleSource content.RumbleSource,
 	raConsoleID int,
@@ -176,6 +179,7 @@ func NewGameplayManager(
 		config:             config,
 		achievementManager: achievementManager,
 		cheatSystem:        cheatSystem,
+		cheatSpaces:        cheatSpaces,
 		cheatsSource:       cheatsSource,
 		rumbleSource:       rumbleSource,
 		raConsoleID:        raConsoleID,
@@ -255,7 +259,7 @@ type gameLaunch struct {
 
 	emu     coreif.Emulator
 	disc    *romloader.Disc // the open disc, for a disc game
-	romData []byte          // the ROM, for a cartridge game
+	romData []byte          // the ROM as loaded, for a cartridge game's achievements hash; nil after it
 
 	achievements bool // the game is loaded in the achievements manager
 
@@ -400,8 +404,9 @@ func (gm *GameplayManager) releaseLaunch(l *gameLaunch) {
 }
 
 // prepareLaunch gives the emulator its content, options and BIOS files,
-// starts it, loads the game's achievements, opens the audio output, loads
-// the game's saved data, and loads its rumble file and cheats. Each step
+// loads the game's cheats, starts the emulator, loads the game's
+// achievements, opens the audio output, loads the game's saved data, and
+// loads its rumble file. Each step
 // stores its stage for the loading screen as it begins; a step that is
 // skipped stores none. It runs on the emulation goroutine and touches
 // only the launch, the achievements manager, the save state manager,
@@ -427,8 +432,10 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 		if err != nil {
 			return &launchFailure{"Failed to load ROM", err}
 		}
+		// The core owns what it is given and may patch it (ROM cheats), so
+		// it gets a copy and the achievements hash is of the file's ROM
 		l.romData = data
-		emu.SetRom(data)
+		emu.SetRom(slices.Clone(data))
 	}
 
 	// Apply core options, with the game's overrides of the global settings
@@ -494,6 +501,14 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 		}
 	}
 
+	// Cheats are loaded before the emulator starts so ROM cheats are in
+	// place at power on; the engine for RAM cheats runs each frame and
+	// needs the emulator's memory
+	if _, ok := emu.(coreif.Memory); ok && gm.cheatSystem != 0 {
+		l.setStage("Loading cheats")
+		l.cheatEngine = gm.loadCheats(l.gameID, emu)
+	}
+
 	// Starting the emulator and loading the game's achievements can be the
 	// longest steps, so each is skipped when the launch is no longer wanted.
 	// While the emulator starts, the loading screen shows the core's own
@@ -510,6 +525,8 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 		return &launchFailure{message: "Launch stopped"}
 	}
 	l.achievements = gm.loadAchievements(l)
+	// The ROM was kept only for the achievements hash
+	l.romData = nil
 
 	if l.stopRequested() {
 		return &launchFailure{message: "Launch stopped"}
@@ -548,16 +565,10 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 	}
 
 	// Rumble when any assigned controller profile has a non-zero rumble
-	// intensity, and cheats, both need the emulator's memory
-	if mem, ok := emu.(coreif.Memory); ok {
-		if cfg.Input.RumbleEnabled() {
-			l.setStage("Loading rumble")
-			l.rumbleEngine = gm.loadRumbleRuleset(l.gameID, l.game, l.discIndex, mem)
-		}
-		if gm.cheatSystem != 0 {
-			l.setStage("Loading cheats")
-			l.cheatEngine = gm.loadCheatEngine(l.gameID)
-		}
+	// intensity; it needs the emulator's memory
+	if mem, ok := emu.(coreif.Memory); ok && cfg.Input.RumbleEnabled() {
+		l.setStage("Loading rumble")
+		l.rumbleEngine = gm.loadRumbleRuleset(l.gameID, l.game, l.discIndex, mem)
 	}
 	return nil
 }

@@ -83,12 +83,15 @@ type GameCheat struct {
 }
 
 // GameCheats holds the cheats for one title. MasterCode is the code a
-// cheat cartridge needs to hook the game, empty when none is known; the
-// desktop does not apply it.
+// cheat cartridge needs to hook the game, empty when none is known. The
+// desktop applies it only when MasterCodeRequired is set, and then only
+// with ROM cheats: the game rejects a changed ROM without it, for example
+// with a boot checksum check the master code turns off.
 type GameCheats struct {
-	Serial     string      `json:"serial"`
-	MasterCode string      `json:"master_code,omitempty"`
-	Cheats     []GameCheat `json:"cheats"`
+	Serial             string      `json:"serial"`
+	MasterCode         string      `json:"master_code,omitempty"`
+	MasterCodeRequired bool        `json:"master_code_required,omitempty"`
+	Cheats             []GameCheat `json:"cheats"`
 }
 
 // CheatsSource supplies database cheats.

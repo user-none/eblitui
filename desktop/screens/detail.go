@@ -63,11 +63,12 @@ const (
 
 // NewDetailScreen creates a new detail screen. cheatSystem is the core's
 // cheat system, or 0 when the core has no cheat support; the Cheats page
-// is listed only when it is set. cheatProvider supplies the database
-// cheats, nil when the core has none. cheatBigEndian is the byte order of
-// the core's memory, which cheats are converted to. coreOptions are the
-// core's options, of which the Settings page lists the per game ones.
-func NewDetailScreen(callback ScreenCallback, library *storage.Library, config *storage.Config, achievementManager *achievements.Manager, defaultConsoleID int, cheatSystem cheats.System, cheatProvider content.CheatsSource, cheatBigEndian bool, coreOptions []coreif.CoreOption) *DetailScreen {
+// is listed only when it is set. cheatSpaces are the address spaces the
+// core's cheats can use. cheatProvider supplies the database cheats, nil
+// when the core has none. cheatBigEndian is the byte order of the core's
+// memory, which cheats are converted to. coreOptions are the core's
+// options, of which the Settings page lists the per game ones.
+func NewDetailScreen(callback ScreenCallback, library *storage.Library, config *storage.Config, achievementManager *achievements.Manager, defaultConsoleID int, cheatSystem cheats.System, cheatSpaces cheats.Spaces, cheatProvider content.CheatsSource, cheatBigEndian bool, coreOptions []coreif.CoreOption) *DetailScreen {
 	s := &DetailScreen{
 		callback: callback,
 		library:  library,
@@ -85,7 +86,7 @@ func NewDetailScreen(callback ScreenCallback, library *storage.Library, config *
 	}
 	// Cheats is listed only when the core supports cheats
 	if cheatSystem != 0 {
-		s.cheatsPage = detail.NewCheatsSection(callback, cheatProvider, cheatSystem, cheatBigEndian, s.contentWidth)
+		s.cheatsPage = detail.NewCheatsSection(callback, cheatProvider, cheatSystem, cheatBigEndian, cheatSpaces, s.contentWidth)
 		s.pages.sections = append(s.pages.sections, sectionDescriptor{label: "Cheats", focusKey: cheatsPageKey, build: s.cheatsPage.Build, setupNav: s.setupCheatsNav})
 	}
 	s.settingsPage = detail.NewSettingsSection(callback, coreOptions, s.contentWidth)

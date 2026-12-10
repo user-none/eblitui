@@ -4,6 +4,7 @@
 package detail
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -35,6 +36,7 @@ const (
 	formSaveKey     = "cheat-form-save"    // focus key of Save
 	codeFieldRows   = 12                   // visible lines of the Code field
 	codeHint        = "Separate codes with spaces, + or new lines"
+	masterNotice    = "The game's master code is applied with cheats that change ROM"
 )
 
 // cheatForm is the open Add or Edit Cheat form. Its fields are kept
@@ -55,7 +57,8 @@ type CheatsSection struct {
 	callback     types.ScreenCallback
 	provider     content.CheatsSource // the emulator's database cheats, nil when it has none
 	system       cheats.System
-	bigEndian    bool // byte order of the core's memory
+	bigEndian    bool          // byte order of the core's memory
+	spaces       cheats.Spaces // address spaces the core's cheats can use
 	contentWidth func() int
 	game         *storage.GameEntry
 
@@ -74,14 +77,15 @@ type CheatsSection struct {
 // NewCheatsSection creates the Cheats page. provider supplies the
 // database cheats, nil when the core has none. system is the core's cheat
 // system and bigEndian the byte order of the core's memory, which cheats
-// are converted to. contentWidth returns the width of the page content
-// area.
-func NewCheatsSection(callback types.ScreenCallback, provider content.CheatsSource, system cheats.System, bigEndian bool, contentWidth func() int) *CheatsSection {
+// are converted to. spaces are the address spaces the core's cheats can
+// use. contentWidth returns the width of the page content area.
+func NewCheatsSection(callback types.ScreenCallback, provider content.CheatsSource, system cheats.System, bigEndian bool, spaces cheats.Spaces, contentWidth func() int) *CheatsSection {
 	return &CheatsSection{
 		callback:     callback,
 		provider:     provider,
 		system:       system,
 		bigEndian:    bigEndian,
+		spaces:       spaces,
 		contentWidth: contentWidth,
 		textInputs:   widgets.NewTextInputGroup(),
 		save:         storage.SaveGameSettings,
@@ -101,7 +105,7 @@ func (c *CheatsSection) SetGame(game *storage.GameEntry, gameSettings *storage.G
 	}
 
 	c.gameSettings = gameSettings
-	c.set = gamecheats.Load(game.GameID, c.provider, gameSettings, c.system, c.bigEndian)
+	c.set = gamecheats.Load(game.GameID, c.provider, gameSettings, c.system, c.bigEndian, c.spaces)
 }
 
 // EnabledCount returns how many cheats are on. Enabled IDs with no
@@ -186,6 +190,9 @@ func (c *CheatsSection) buildLists(focus types.FocusManager, content *widget.Con
 	content.AddChild(c.buildAddRow(focus))
 
 	content.AddChild(widgets.SectionHeader("Database Cheats"))
+	if c.set.Master != nil {
+		content.AddChild(widgets.NoticeText(masterNotice))
+	}
 	var dbKeys []string
 	if len(c.set.Database) == 0 {
 		content.AddChild(widgets.NoticeText("No cheats available for this game"))
@@ -193,7 +200,7 @@ func (c *CheatsSection) buildLists(focus types.FocusManager, content *widget.Con
 		dbWidth := widgets.SettingsRowLabelWidth(rowWidth, widgets.OnOffButtonWidth())
 		for i, ch := range c.set.Database {
 			key := fmt.Sprintf("cheat-%d", i)
-			content.AddChild(c.buildCheatRow(focus, key, ch.Name, ch.Code, ch.ID, true, dbWidth))
+			content.AddChild(c.buildCheatRow(focus, key, ch.Name, cheatSubtext(ch), ch.ID, true, dbWidth))
 			dbKeys = append(dbKeys, key)
 		}
 	}
@@ -239,9 +246,29 @@ func customKey(i int, control string) string {
 	return fmt.Sprintf("custom-%d-%s", i, control)
 }
 
+// cheatSubtext returns a cheat's row subtext: the formats its codes were
+// decoded with and its code on one line, such as "Game Genie: ABCD-EFGH".
+func cheatSubtext(ch cheats.Cheat) string {
+	code := strings.Join(strings.Fields(ch.Code), " ")
+	if len(ch.Formats) == 0 {
+		return code
+	}
+	return strings.Join(ch.Formats, ", ") + ": " + code
+}
+
+// codeErrorText returns the message shown for a custom cheat code that
+// cannot be used.
+func codeErrorText(err error) string {
+	if errors.Is(err, cheats.ErrNotSupported) {
+		return "Not supported by this emulator"
+	}
+	return "Invalid code: " + err.Error()
+}
+
 // buildCustomRow creates a custom cheat row: its name and code, Edit,
-// Delete, and an On/Off toggle. A custom cheat whose code no longer parses
-// shows why in place of its code, and its toggle stays off.
+// Delete, and an On/Off toggle. A custom cheat whose code no longer parses,
+// or that the core cannot apply, shows why in place of its code, and its
+// toggle stays off.
 func (c *CheatsSection) buildCustomRow(focus types.FocusManager, i int, ch gamecheats.Custom, labelWidth int) *widget.Container {
 	edit := widgets.TextButton("Edit", style.ButtonPaddingSmall, func(*widget.ButtonClickedEventArgs) {
 		c.openForm(i)
@@ -253,11 +280,11 @@ func (c *CheatsSection) buildCustomRow(focus types.FocusManager, i int, ch gamec
 	focus.RegisterFocusButton(customKey(i, "edit"), edit)
 	focus.RegisterFocusButton(delKey, del)
 
-	code := strings.Join(strings.Fields(ch.Code), " ")
+	subtext := cheatSubtext(ch.Cheat)
 	if ch.Err != nil {
-		code = "Invalid code: " + ch.Err.Error()
+		subtext = codeErrorText(ch.Err)
 	}
-	return c.buildCheatRow(focus, customKey(i, "toggle"), ch.Name, code, ch.Cheat.ID, ch.Err == nil, labelWidth, edit, del)
+	return c.buildCheatRow(focus, customKey(i, "toggle"), ch.Name, subtext, ch.Cheat.ID, ch.Err == nil, labelWidth, edit, del)
 }
 
 // buildCheatRow creates a cheat row: the name with subtext, each
@@ -417,12 +444,16 @@ func (c *CheatsSection) closeForm() {
 
 // saveForm checks the form and stores the cheat, or shows why it cannot.
 // A new cheat starts off. Editing the code of a cheat that is on keeps it
-// on under its new code.
+// on under its new code. The code is stored as ParseCode gives it, in the
+// form codes are written in for systems that normalize codes.
 func (c *CheatsSection) saveForm(focus types.FocusManager) {
 	f := c.form
 	name := strings.TrimSpace(f.name.GetText())
 	code := strings.TrimSpace(f.code.Text())
 	ch, err := cheats.ParseCode(code, c.system, c.bigEndian)
+	if err == nil {
+		err = cheats.CheckSpaces(ch, c.spaces)
+	}
 
 	switch {
 	case name == "":
@@ -430,7 +461,7 @@ func (c *CheatsSection) saveForm(focus types.FocusManager) {
 	case code == "":
 		f.err = "Enter a code"
 	case err != nil:
-		f.err = "Invalid code: " + err.Error()
+		f.err = codeErrorText(err)
 	case f.edit < 0 && len(c.gameSettings.Cheats.Custom) >= storage.MaxCustomCheats:
 		f.err = fmt.Sprintf("A game can have at most %d custom cheats", storage.MaxCustomCheats)
 	default:
@@ -446,7 +477,7 @@ func (c *CheatsSection) saveForm(focus types.FocusManager) {
 		return
 	}
 
-	entry := storage.CustomCheat{Name: name, Code: code}
+	entry := storage.CustomCheat{Name: name, Code: ch.Code}
 	focusKey := ""
 	if f.edit >= 0 {
 		old := c.set.Custom[f.edit]
@@ -461,7 +492,7 @@ func (c *CheatsSection) saveForm(focus types.FocusManager) {
 		focusKey = customKey(len(c.gameSettings.Cheats.Custom)-1, "toggle")
 	}
 	c.saveSettings()
-	c.set.Custom = gamecheats.ParseCustom(c.gameSettings.Cheats.Custom, c.system, c.bigEndian)
+	c.set.Custom = gamecheats.ParseCustom(c.gameSettings.Cheats.Custom, c.system, c.bigEndian, c.spaces)
 	c.form = nil
 	focus.SetPendingFocus(focusKey)
 	c.callback.RequestRebuild()
@@ -483,7 +514,7 @@ func (c *CheatsSection) deleteCustom(i int) {
 	list := c.gameSettings.Cheats.Custom
 	c.gameSettings.Cheats.Custom = append(list[:i:i], list[i+1:]...)
 	c.saveSettings()
-	c.set.Custom = gamecheats.ParseCustom(c.gameSettings.Cheats.Custom, c.system, c.bigEndian)
+	c.set.Custom = gamecheats.ParseCustom(c.gameSettings.Cheats.Custom, c.system, c.bigEndian, c.spaces)
 	c.focus.SetPendingFocus(addKey)
 	c.callback.RequestRebuild()
 }

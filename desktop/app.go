@@ -49,6 +49,7 @@ type App struct {
 	systemInfo coreif.SystemInfo
 	emu        Emulator // the application built around the core
 	hasMemory  bool     // the core's emulator implements coreif.Memory
+	hasGameROM bool     // the core's emulator implements coreif.GameROM
 
 	// State management
 	state         AppState
@@ -168,14 +169,16 @@ func cartridgeIdentifier(f coreif.CoreFactory) coreif.CartridgeIdentifier {
 	return c
 }
 
-// supportsMemory reports whether the core's emulator implements
-// coreif.Memory. Memory is an emulator interface, so a temporary emulator
-// is created to check it and closed without being started.
-func supportsMemory(f coreif.CoreFactory) bool {
+// memoryAccess reports whether the core's emulator implements
+// coreif.Memory and coreif.GameROM. They are emulator interfaces, so a
+// temporary emulator is created to check them and closed without being
+// started.
+func memoryAccess(f coreif.CoreFactory) (memory, gameROM bool) {
 	emu := f.CreateEmulator()
 	defer emu.Close()
-	_, ok := emu.(coreif.Memory)
-	return ok
+	_, memory = emu.(coreif.Memory)
+	_, gameROM = emu.(coreif.GameROM)
+	return memory, gameROM
 }
 
 // Run is the public entry point for the standalone UI. It initializes storage,
@@ -240,14 +243,15 @@ func Run(factory coreif.CoreFactory, emu Emulator) error {
 
 // newApp creates and initializes the application with the given core factory and system info.
 func newApp(factory coreif.CoreFactory, info coreif.SystemInfo, emu Emulator) (*App, error) {
-	// Rumble and cheats both need memory access
-	memory := supportsMemory(factory)
+	// Rumble and cheats both need memory access; ROM cheats need ROM access
+	memory, gameROM := memoryAccess(factory)
 	app := &App{
 		state:           StateLibrary,
 		factory:         factory,
 		systemInfo:      info,
 		emu:             emu,
 		hasMemory:       memory,
+		hasGameROM:      gameROM,
 		padMappingTried: make(map[string]bool),
 	}
 
@@ -418,6 +422,7 @@ func (a *App) finishStartup() {
 		a.config,
 		a.achievementManager,
 		a.cheatSystem(),
+		a.cheatSpaces(),
 		a.emu.Cheats,
 		a.emu.Rumble,
 		a.emu.RetroAchievementsConsoleID,
@@ -583,7 +588,7 @@ func (a *App) toggleFullscreen() {
 // initScreens creates all screen instances
 func (a *App) initScreens() {
 	a.libraryScreen = screens.NewLibraryScreen(a, a.library, a.config, a.updates())
-	a.detailScreen = screens.NewDetailScreen(a, a.library, a.config, a.achievementManager, a.emu.RetroAchievementsConsoleID, a.cheatSystem(), a.emu.Cheats, a.systemInfo.BigEndianMemory, a.systemInfo.CoreOptions)
+	a.detailScreen = screens.NewDetailScreen(a, a.library, a.config, a.achievementManager, a.emu.RetroAchievementsConsoleID, a.cheatSystem(), a.cheatSpaces(), a.emu.Cheats, a.systemInfo.BigEndianMemory, a.systemInfo.CoreOptions)
 	a.settingsScreen = screens.NewSettingsScreen(a, a.library, a.config, a.achievementManager, a.systemInfo.SerializeSize, a.systemInfo, a.emu.Name, a.emu.Version, a.emu.Icon, a.updates())
 	a.scanScreen = screens.NewScanProgressScreen()
 	a.errorScreen = screens.NewErrorScreen(a, a.errorFile, a.errorPath, a.handleDeleteAndContinue)
@@ -1498,6 +1503,18 @@ func (a *App) cheatSystem() cheats.System {
 		return 0
 	}
 	return sys
+}
+
+// cheatSpaces returns the address spaces the core's cheats can use: RAM
+// when the core has memory access, and ROM when it also has ROM access.
+func (a *App) cheatSpaces() cheats.Spaces {
+	if !a.hasMemory {
+		return 0
+	}
+	if a.hasGameROM {
+		return cheats.SpaceSet(cheats.SpaceBus, cheats.SpaceFlat, cheats.SpaceROM)
+	}
+	return cheats.SpaceSet(cheats.SpaceBus, cheats.SpaceFlat)
 }
 
 // handleDeleteAndContinue handles the delete and continue button

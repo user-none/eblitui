@@ -14,6 +14,7 @@ type System int
 
 const (
 	SystemSaturn System = iota + 1
+	SystemMegaDrive
 )
 
 // systemNames maps lower case system names, as emulators give them in
@@ -21,11 +22,16 @@ const (
 var systemNames = map[string]System{
 	"saturn":      SystemSaturn,
 	"sega saturn": SystemSaturn,
+
+	"mega drive":      SystemMegaDrive,
+	"sega mega drive": SystemMegaDrive,
+	"genesis":         SystemMegaDrive,
+	"sega genesis":    SystemMegaDrive,
 }
 
 // SystemFromName returns the system for a name, compared without case,
-// such as "saturn" or "Sega Saturn". It
-// returns an error for names of systems without cheat support.
+// such as "saturn", "Sega Saturn" or "mega drive". It returns an error
+// for names of systems without cheat support.
 func SystemFromName(name string) (System, error) {
 	if sys, ok := systemNames[strings.ToLower(strings.TrimSpace(name))]; ok {
 		return sys, nil

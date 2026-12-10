@@ -4,6 +4,7 @@
 package detail
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/ebitenui/ebitenui/event"
@@ -66,18 +67,22 @@ type fakeCallback struct {
 
 func (f *fakeCallback) RequestRebuild() { f.rebuilds++ }
 
+// testRAMSpaces are the spaces of a core with memory access and no ROM
+// access
+var testRAMSpaces = cheats.SpaceSet(cheats.SpaceBus, cheats.SpaceFlat)
+
 // newTestCheatsSection creates a section for a game with the given
 // database cheats and custom cheats. Saving the settings does nothing;
 // tests that check it replace c.save.
 func newTestCheatsSection(t *testing.T, db []cheats.Cheat, custom []storage.CustomCheat) (*CheatsSection, *fakeFocus) {
 	t.Helper()
-	c := NewCheatsSection(&fakeCallback{}, nil, cheats.SystemSaturn, true, func() int { return 800 })
+	c := NewCheatsSection(&fakeCallback{}, nil, cheats.SystemSaturn, true, testRAMSpaces, func() int { return 800 })
 	c.save = func(string, *storage.GameSettingsFile) error { return nil }
 	c.game = &storage.GameEntry{GameID: "12345678"}
 	c.gameSettings = &storage.GameSettingsFile{Cheats: storage.CheatSettings{Custom: custom}}
 	c.set = gamecheats.Set{
 		Database: db,
-		Custom:   gamecheats.ParseCustom(custom, cheats.SystemSaturn, true),
+		Custom:   gamecheats.ParseCustom(custom, cheats.SystemSaturn, true, testRAMSpaces),
 	}
 	focus := newFakeFocus()
 	c.Build(focus)
@@ -445,5 +450,135 @@ func TestValidateCheatName(t *testing.T) {
 	ok, repl = validateCheatName(string(long))
 	if ok || repl == nil || len([]rune(*repl)) != storage.MaxCustomCheatNameLen {
 		t.Errorf("long name not trimmed to the limit")
+	}
+}
+
+// newMegaDriveCheatsSection creates a Mega Drive section for a core with
+// the given spaces and custom cheats
+func newMegaDriveCheatsSection(t *testing.T, spaces cheats.Spaces, custom []storage.CustomCheat) (*CheatsSection, *fakeFocus) {
+	t.Helper()
+	c := NewCheatsSection(&fakeCallback{}, nil, cheats.SystemMegaDrive, true, spaces, func() int { return 800 })
+	c.save = func(string, *storage.GameSettingsFile) error { return nil }
+	focus := newFakeFocus()
+	c.focus = focus
+	c.SetGame(&storage.GameEntry{GameID: "MK-1079-00"}, &storage.GameSettingsFile{Cheats: storage.CheatSettings{Custom: custom}})
+	c.Build(focus)
+	return c, focus
+}
+
+func TestCheatsUnsupportedCustomRow(t *testing.T) {
+	c, focus := newMegaDriveCheatsSection(t, testRAMSpaces, []storage.CustomCheat{{Name: "ROM", Code: "RHDT-C6VJ"}})
+	if !errors.Is(c.set.Custom[0].Err, cheats.ErrNotSupported) {
+		t.Fatalf("custom err = %v, want ErrNotSupported", c.set.Custom[0].Err)
+	}
+	c.gameSettings.SetCheatEnabled("RHDT-C6VJ", true)
+	c.Build(focus)
+	if got := buttonLabel(t, focus.targets["custom-0-toggle"]); got != "Off" {
+		t.Errorf("unsupported custom toggle = %q, want Off", got)
+	}
+	if n := c.EnabledCount(); n != 0 {
+		t.Errorf("enabled count %d, want 0", n)
+	}
+}
+
+func TestCheatFormUnsupported(t *testing.T) {
+	c, _ := newMegaDriveCheatsSection(t, testRAMSpaces, nil)
+	openTestForm(t, c, -1, "ROM", "RHDT-C6VJ")
+	c.saveForm(c.focus)
+	if c.form == nil || c.form.err != "Not supported by this emulator" {
+		t.Errorf("form = %+v, want the not supported message", c.form)
+	}
+	if len(c.gameSettings.Cheats.Custom) != 0 {
+		t.Error("saved an unsupported cheat")
+	}
+
+	all := cheats.SpaceSet(cheats.SpaceBus, cheats.SpaceFlat, cheats.SpaceROM)
+	c, _ = newMegaDriveCheatsSection(t, all, nil)
+	openTestForm(t, c, -1, "ROM", "RHDT-C6VJ")
+	c.saveForm(c.focus)
+	if c.form != nil || len(c.gameSettings.Cheats.Custom) != 1 {
+		t.Errorf("ROM access: form %+v, custom %+v; want the cheat saved", c.form, c.gameSettings.Cheats.Custom)
+	}
+}
+
+func TestCheatSubtext(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		want string
+	}{
+		{"RHDT-C6VJ\nR1CT-C6WW", "Game Genie: RHDT-C6VJ R1CT-C6WW"},
+		{"FFFE5E:0001", "Action Replay: FFFE5E:0001"},
+		{"rhdt c6vj + FFFE5E:01", "Game Genie, Action Replay: RHDT-C6VJ FFFE5E:0001"},
+	} {
+		ch, err := cheats.ParseCode(tc.code, cheats.SystemMegaDrive, true)
+		if err != nil {
+			t.Fatalf("%q: %v", tc.code, err)
+		}
+		if got := cheatSubtext(ch); got != tc.want {
+			t.Errorf("%q: subtext %q, want %q", tc.code, got, tc.want)
+		}
+	}
+	if got := cheatSubtext(cheats.Cheat{Code: "A  B"}); got != "A B" {
+		t.Errorf("no formats: subtext %q, want the code", got)
+	}
+}
+
+func TestCodeErrorText(t *testing.T) {
+	if got := codeErrorText(cheats.ErrNotSupported); got != "Not supported by this emulator" {
+		t.Errorf("not supported: %q", got)
+	}
+	if got := codeErrorText(errors.New("bad")); got != "Invalid code: bad" {
+		t.Errorf("other error: %q", got)
+	}
+}
+
+// hasText reports whether any direct child of content is a text widget
+// showing label
+func hasText(content *widget.Container, label string) bool {
+	for _, w := range content.Children() {
+		if txt, ok := w.(*widget.Text); ok && txt.Label == label {
+			return true
+		}
+	}
+	return false
+}
+
+func TestCheatsMasterNotice(t *testing.T) {
+	c, focus := newTestCheatsSection(t, []cheats.Cheat{{Name: "A", ID: "A"}}, nil)
+	content := widget.NewContainer()
+	c.buildLists(focus, content)
+	if hasText(content, masterNotice) {
+		t.Error("notice shown without a required master code")
+	}
+
+	c.set.Master = &cheats.Cheat{Name: "Master code", ID: "M"}
+	content = widget.NewContainer()
+	c.buildLists(focus, content)
+	if !hasText(content, masterNotice) {
+		t.Error("notice not shown with a required master code")
+	}
+}
+
+func TestCheatFormStoresNormalizedCode(t *testing.T) {
+	c, _ := newMegaDriveCheatsSection(t, testRAMSpaces, nil)
+	openTestForm(t, c, -1, "Lives", "fffe5e:01 + FFD9200001")
+	c.saveForm(c.focus)
+	if c.form != nil {
+		t.Fatalf("form still open: %q", c.form.err)
+	}
+	if got := c.gameSettings.Cheats.Custom[0].Code; got != "FFFE5E:0001 FFD920:0001" {
+		t.Errorf("stored code %q, want FFFE5E:0001 FFD920:0001", got)
+	}
+}
+
+func TestCheatFormStoresSaturnCodeAsTyped(t *testing.T) {
+	c, _ := newTestCheatsSection(t, nil, nil)
+	openTestForm(t, c, -1, "Lives", "160ef100 0009")
+	c.saveForm(c.focus)
+	if c.form != nil {
+		t.Fatalf("form still open: %q", c.form.err)
+	}
+	if got := c.gameSettings.Cheats.Custom[0].Code; got != "160ef100 0009" {
+		t.Errorf("stored code %q, want it as typed", got)
 	}
 }
