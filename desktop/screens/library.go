@@ -8,7 +8,6 @@ import (
 
 	"github.com/ebitenui/ebitenui/image"
 	"github.com/ebitenui/ebitenui/widget"
-	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/user-none/eblitui/desktop/region"
 	"github.com/user-none/eblitui/desktop/storage"
 	"github.com/user-none/eblitui/desktop/style"
@@ -16,22 +15,12 @@ import (
 	"github.com/user-none/eblitui/desktop/widgets"
 )
 
-// iconArtwork holds the artwork texture for an icon view card. The zoom and
-// dim effect is applied at draw time by IconGraphic, so a single texture
-// serves both the focused and unfocused states.
-type iconArtwork struct {
-	image *ebiten.Image // Full size (100%)
-}
-
-// artRef holds mutable references to a game card's artwork and widgets.
-// Closures in buildGameCardSized reference the artRef fields, so updating
-// them here updates what the closures see without rebuilding the widget tree.
-type artRef struct {
-	image   *ebiten.Image
-	graphic *widgets.IconGraphic
-	button  *widget.Button
-	hovered bool
-}
+// Rows of icon view art loaded past the visible rows on each side, and
+// rows past them whose art is kept before it is released
+const (
+	artLoadMarginRows = 2
+	artKeepMarginRows = 4
+)
 
 // LibraryScreen displays the game library
 type LibraryScreen struct {
@@ -62,9 +51,20 @@ type LibraryScreen struct {
 	// view (identified by listSelectedID).
 	pendingScroll bool
 
-	// Async artwork loader
-	artLoader *artworkLoader
-	artRefs   map[string]*artRef
+	// Async artwork loader, and the icon view cards' art graphics by game
+	// ID. The zoom and dim effect is applied at draw time by IconGraphic, so
+	// one image serves both the focused and unfocused states.
+	artLoader   *artworkLoader
+	artGraphics map[string]*widgets.IconGraphic
+
+	// Icon view layout for choosing the rows to load art for: set while the
+	// icon view is built, its columns and row pitch, and the visible rows
+	// art was last requested for
+	iconActive  bool
+	iconColumns int
+	iconPitch   int
+	artFirstRow int
+	artLastRow  int
 
 	// Search filter, shown in a floating bar while searchOpen
 	searchText        string
@@ -104,35 +104,99 @@ func (s *LibraryScreen) SetConfig(config *storage.Config) {
 	s.config = config
 }
 
-// UpdateArtwork checks if new artwork has been cached by the background loader
-// and updates existing widget graphics in place without rebuilding the screen.
+// UpdateArtwork keeps the icon view's art loaded for the rows near the
+// visible ones, releasing the rest, and swaps finished art into the cards
+// in place without rebuilding the screen. Call it each frame.
 func (s *LibraryScreen) UpdateArtwork() {
-	if !s.artLoader.HaveNew() {
+	if !s.iconActive || s.iconScrollContainer == nil {
 		return
 	}
-
-	for crc, ref := range s.artRefs {
-		cached := s.artLoader.Get(crc)
-		if cached == nil {
-			continue
+	totalRows := (len(s.games) + s.iconColumns - 1) / s.iconColumns
+	first, last := s.visibleIconRows(totalRows)
+	if first != s.artFirstRow || last != s.artLastRow {
+		s.artFirstRow, s.artLastRow = first, last
+		load, keep := iconArtWanted(s.games, s.iconColumns, first, last)
+		for _, id := range s.artLoader.Want(load, keep) {
+			s.setCardArt(id)
 		}
-		ref.image = cached.image
-		ref.graphic.Image = cached.image
-		ref.graphic.Focused = ref.button.IsFocused() || ref.hovered
-		delete(s.artRefs, crc)
+	}
+	for _, id := range s.artLoader.Poll(maxArtUploadsPerFrame) {
+		s.setCardArt(id)
 	}
 }
 
-// HaltArtworkLoader permanently stops the background artwork loading goroutine.
-// After halting, Start is a no-op.
+// setCardArt points a game's card at the loader's current art for it
+func (s *LibraryScreen) setCardArt(gameID string) {
+	if g := s.artGraphics[gameID]; g != nil {
+		g.Image, _ = s.artLoader.Image(gameID)
+	}
+}
+
+// visibleIconRows returns the first and last icon view rows in view. Before
+// the first layout after a build it estimates them from the selected game
+// or the restored scroll position.
+func (s *LibraryScreen) visibleIconRows(totalRows int) (int, int) {
+	view := s.iconScrollContainer.ViewRect()
+	content := s.iconScrollContainer.ContentRect()
+	if view.Dy() <= 0 || content.Dy() <= 0 {
+		anchor := s.visibleAnchorIndex() / s.iconColumns
+		return iconVisibleRows(anchor*s.iconPitch, style.EstimatedViewportHeight, s.iconPitch, totalRows)
+	}
+	return iconVisibleRows(view.Min.Y-content.Min.Y, view.Dy(), s.iconPitch, totalRows)
+}
+
+// iconVisibleRows returns the first and last rows of pitch height that a
+// view of viewHeight scrolled offset pixels into the rows shows, clamped to
+// the totalRows rows. With no rows, last is before first.
+func iconVisibleRows(offset, viewHeight, pitch, totalRows int) (int, int) {
+	if pitch <= 0 || totalRows <= 0 {
+		return 0, -1
+	}
+	first := max(0, offset/pitch)
+	last := (offset + max(viewHeight, 1) - 1) / pitch
+	last = min(last, totalRows-1)
+	first = min(first, last)
+	return first, last
+}
+
+// iconArtWanted returns the games to load art for, in priority order, and
+// the games whose art is kept, for the visible rows first to last of games
+// laid out in columns
+func iconArtWanted(games []storage.GameEntry, columns, first, last int) ([]string, map[string]bool) {
+	if columns < 1 {
+		columns = 1
+	}
+	totalRows := (len(games) + columns - 1) / columns
+	row := func(r int) []storage.GameEntry {
+		return games[r*columns : min((r+1)*columns, len(games))]
+	}
+
+	var load []string
+	for _, r := range artworkRows(first, last, artLoadMarginRows, totalRows) {
+		for _, g := range row(r) {
+			load = append(load, g.GameID)
+		}
+	}
+	keep := make(map[string]bool)
+	for r := max(0, first-artKeepMarginRows); r <= min(totalRows-1, last+artKeepMarginRows); r++ {
+		for _, g := range row(r) {
+			keep[g.GameID] = true
+		}
+	}
+	return load, keep
+}
+
+// HaltArtworkLoader permanently stops the background artwork loading.
 func (s *LibraryScreen) HaltArtworkLoader() {
 	s.artLoader.Halt()
 }
 
-// ClearArtworkCache clears the cached artwork images.
-// Should be called after library scan or when library locations change.
+// ClearArtworkCache releases the icon view's artwork. The next icon view
+// build loads it again. Call it after a library scan, or to free the
+// artwork while a game plays.
 func (s *LibraryScreen) ClearArtworkCache() {
-	s.artLoader.CancelAndClear()
+	s.artLoader.Clear()
+	s.artFirstRow, s.artLastRow = -1, -2
 }
 
 // Build creates the library screen UI
@@ -141,6 +205,8 @@ func (s *LibraryScreen) Build() *widget.Container {
 	s.ClearFocusButtons()
 	// Runs once the build has registered the games
 	defer s.resolveSearchFocus()
+	// Set again when the icon view is built
+	s.iconActive = false
 
 	view := s.config.Values().Library
 
@@ -667,7 +733,7 @@ func (s *LibraryScreen) buildListView() widget.PreferredSizeLocateableWidget {
 // buildIconView creates the icon/grid view of games with artwork
 // Returns the number of columns for navigation setup
 func (s *LibraryScreen) buildIconView(container *widget.Container) int {
-	s.artRefs = make(map[string]*artRef)
+	s.artGraphics = make(map[string]*widgets.IconGraphic)
 
 	// Calculate responsive grid dimensions
 	windowWidth := s.callback.GetWindowWidth()
@@ -693,11 +759,13 @@ func (s *LibraryScreen) buildIconView(container *widget.Container) int {
 	artHeight := cardWidth * 4 / 3
 	cardHeight := artHeight + style.IconCardTextHeight
 
-	// Start async artwork loading, prioritizing the artwork that is visible
-	// on return so a scrolled-into-view list does not wait on off-screen
-	// covers loading first.
-	gameIDs := orderCRCsVisibleFirst(s.games, columns, s.visibleAnchorIndex())
-	s.artLoader.Start(gameIDs, cardWidth, artHeight, s.config.Values().Library.BoxArtRegion)
+	// Art loads for the rows near the visible ones, chosen each frame by
+	// UpdateArtwork, starting from the next frame
+	s.artLoader.Configure(cardWidth, artHeight, s.config.Values().Library.BoxArtRegion)
+	s.iconActive = true
+	s.iconColumns = columns
+	s.iconPitch = cardHeight + style.SmallSpacing
+	s.artFirstRow, s.artLastRow = -1, -2
 
 	// Create stretch array - all columns stretch equally to fill width
 	columnStretches := make([]bool, columns)
@@ -851,10 +919,10 @@ func topAlignScrollFraction(itemY, totalHeight, viewportHeight int) float64 {
 	return f
 }
 
-// visibleAnchorIndex returns the index in s.games whose artwork should load
-// first. It prefers the selected game (the icon view scrolls to keep that card
-// visible), falls back to the restored scroll position, and otherwise anchors
-// at the top of the list.
+// visibleAnchorIndex estimates the index in s.games of a game in view before
+// the icon view's first layout. It prefers the selected game (the icon view
+// scrolls to keep that card visible), falls back to the restored scroll
+// position, and otherwise anchors at the top of the list.
 func (s *LibraryScreen) visibleAnchorIndex() int {
 	if s.iconSelectedID != "" {
 		for i, g := range s.games {
@@ -873,57 +941,11 @@ func (s *LibraryScreen) visibleAnchorIndex() int {
 	return 0
 }
 
-// orderCRCsVisibleFirst returns the game CRCs ordered so the row containing
-// anchorIdx loads first, then expands outward one row at a time alternating
-// below and above (anchor row, +1, -1, +2, -2, ...). This prioritizes the
-// on-screen cards when returning to a scrolled position without assuming the
-// user will next scroll up or down. Every game is emitted exactly once.
-func orderCRCsVisibleFirst(games []storage.GameEntry, columns, anchorIdx int) []string {
-	n := len(games)
-	ordered := make([]string, 0, n)
-	if n == 0 {
-		return ordered
-	}
-	if columns < 1 {
-		columns = 1
-	}
-	if anchorIdx < 0 || anchorIdx >= n {
-		anchorIdx = 0
-	}
-
-	totalRows := (n + columns - 1) / columns
-	anchorRow := anchorIdx / columns
-
-	emitRow := func(row int) {
-		if row < 0 || row >= totalRows {
-			return
-		}
-		start := row * columns
-		end := start + columns
-		if end > n {
-			end = n
-		}
-		for i := start; i < end; i++ {
-			ordered = append(ordered, games[i].GameID)
-		}
-	}
-
-	emitRow(anchorRow)
-	for d := 1; d < totalRows; d++ {
-		emitRow(anchorRow + d)
-		emitRow(anchorRow - d)
-	}
-	return ordered
-}
-
 // buildGameCardSized creates a game card with specific dimensions
 func (s *LibraryScreen) buildGameCardSized(game *storage.GameEntry, cardWidth, cardHeight, artHeight int) *widget.Container {
-	// Load artwork for the card. pending is true when the loading placeholder
-	// was returned (artwork not yet processed).
-	art, pending := s.loadGameArtwork(game.GameID)
-
-	// Create mutable ref so closures and UpdateArtwork can swap the image
-	ref := &artRef{image: art}
+	// The card's art, or the loading image until UpdateArtwork swaps the
+	// art in
+	art, _ := s.artLoader.Image(game.GameID)
 
 	// Inner card content
 	cardContent := widget.NewContainer(
@@ -952,8 +974,7 @@ func (s *LibraryScreen) buildGameCardSized(game *storage.GameEntry, cardWidth, c
 	)
 
 	// Artwork graphic (renders on top of button, scaled/dimmed for zoom effect)
-	artGraphic := widgets.NewIconGraphic(ref.image, style.IconUnfocusedScale, float32(style.IconUnfocusedDim))
-	ref.graphic = artGraphic
+	artGraphic := widgets.NewIconGraphic(art, style.IconUnfocusedScale, float32(style.IconUnfocusedDim))
 
 	// Artwork button (handles bg colors, click, focus - no graphic image)
 	gameID := game.GameID // Capture for closure
@@ -967,12 +988,10 @@ func (s *LibraryScreen) buildGameCardSized(game *storage.GameEntry, cardWidth, c
 		widget.ButtonOpts.WidgetOpts(
 			widget.WidgetOpts.MinSize(cardWidth, artHeight),
 			widget.WidgetOpts.CursorEnterHandler(func(args *widget.WidgetCursorEnterEventArgs) {
-				ref.hovered = true
 				titleLabel.SetColor(style.Accent)
 				artGraphic.Focused = true
 			}),
 			widget.WidgetOpts.CursorExitHandler(func(args *widget.WidgetCursorExitEventArgs) {
-				ref.hovered = false
 				if !artButton.IsFocused() {
 					titleLabel.SetColor(style.Text)
 					artGraphic.Focused = false
@@ -989,7 +1008,6 @@ func (s *LibraryScreen) buildGameCardSized(game *storage.GameEntry, cardWidth, c
 			s.callback.SwitchToDetail(gameID)
 		}),
 	)
-	ref.button = artButton
 
 	// Update title color and artwork on keyboard/gamepad focus changes
 	artButton.GetWidget().FocusEvent.AddHandler(func(args interface{}) {
@@ -1004,14 +1022,9 @@ func (s *LibraryScreen) buildGameCardSized(game *storage.GameEntry, cardWidth, c
 		}
 	})
 
-	// Track cards that were built with the loading placeholder so
-	// UpdateArtwork can swap in the real image once the background
-	// goroutine finishes. The pending flag comes from the same cache
-	// lookup that chose the image, avoiding a race where the goroutine
-	// caches a result between loadGameArtwork and this point.
-	if pending {
-		s.artRefs[gameID] = ref
-	}
+	// Every card is tracked: UpdateArtwork swaps its art in when loaded and
+	// back to the loading image when released
+	s.artGraphics[gameID] = artGraphic
 
 	// Store button reference for focus restoration
 	s.RegisterFocusButton("game-"+gameID, artButton)
@@ -1039,22 +1052,6 @@ func (s *LibraryScreen) buildGameCardSized(game *storage.GameEntry, cardWidth, c
 	card.AddChild(cardContent)
 
 	return card
-}
-
-// loadGameArtwork returns the cached artwork texture for a game card.
-// pending is true when the loading placeholder was returned because the
-// background goroutine has not yet processed this CRC. If processing
-// determined no artwork exists, the missing-art image is returned (stored
-// under the CRC by loadOne).
-func (s *LibraryScreen) loadGameArtwork(gameID string) (art *ebiten.Image, pending bool) {
-	// Non-nil means processed: real artwork or missing-art image
-	if cached := s.artLoader.Get(gameID); cached != nil {
-		return cached.image, false
-	}
-
-	// Not yet processed - show loading image
-	loading := s.artLoader.Get("loading")
-	return loading.image, true
 }
 
 // SaveScrollPosition saves the current scroll position before a rebuild

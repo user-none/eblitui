@@ -34,10 +34,9 @@ import (
 )
 
 // thumbnailCacheClearThreshold is the library size above which the icon-view
-// artwork cache is freed when a game launches. Small libraries keep their
-// thumbnails cached (fast return, low memory); large libraries can hold
-// hundreds of MB of textures, which is freed while playing and rebuilt on
-// return to the icon view.
+// artwork is freed when a game launches. Small libraries keep their
+// thumbnails (fast return); larger ones free the artwork sheets, tens of MB,
+// while playing, and the rows in view load again on return.
 const thumbnailCacheClearThreshold = 75
 
 // App is the main application struct that implements ebiten.Game

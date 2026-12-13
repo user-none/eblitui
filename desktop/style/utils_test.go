@@ -1,11 +1,40 @@
 package style
 
 import (
+	goimage "image"
+	"image/color"
 	"strings"
 	"testing"
 
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
 )
+
+func TestScaleToRGBAPadded(t *testing.T) {
+	src := goimage.NewRGBA(goimage.Rect(0, 0, 200, 400))
+	for i := range src.Pix {
+		src.Pix[i] = 0xff
+	}
+
+	got := ScaleToRGBAPadded(src, 100, 100, 1)
+
+	// 200x400 fits 100x100 as 50x100, plus the 1 pixel border
+	if size := got.Bounds().Size(); size != goimage.Pt(52, 102) {
+		t.Fatalf("size = %v, want 52x102", size)
+	}
+	if c := got.RGBAAt(0, 0); c != (color.RGBA{}) {
+		t.Errorf("border pixel = %v, want transparent", c)
+	}
+	if c := got.RGBAAt(51, 101); c != (color.RGBA{}) {
+		t.Errorf("border pixel = %v, want transparent", c)
+	}
+	if c := got.RGBAAt(1, 1); c.A != 0xff {
+		t.Errorf("picture pixel = %v, want opaque", c)
+	}
+
+	if size := scaleToRGBA(src, 100, 100).Bounds().Size(); size != goimage.Pt(50, 100) {
+		t.Errorf("unpadded size = %v, want 50x100", size)
+	}
+}
 
 func TestTruncateStart(t *testing.T) {
 	tests := []struct {

@@ -20,6 +20,14 @@ import (
 // aspect ratio. Scaling is done on CPU to avoid creating large temporary GPU
 // textures.
 func scaleToRGBA(src goimage.Image, maxWidth, maxHeight int) *goimage.RGBA {
+	return ScaleToRGBAPadded(src, maxWidth, maxHeight, 0)
+}
+
+// ScaleToRGBAPadded scales src on the CPU to fit within maxWidth x
+// maxHeight, preserving aspect ratio, into an RGBA image with a transparent
+// border pad pixels wide on every side. The scaled picture starts at
+// (pad, pad).
+func ScaleToRGBAPadded(src goimage.Image, maxWidth, maxHeight, pad int) *goimage.RGBA {
 	bounds := src.Bounds()
 	srcWidth := bounds.Dx()
 	srcHeight := bounds.Dy()
@@ -44,8 +52,8 @@ func scaleToRGBA(src goimage.Image, maxWidth, maxHeight int) *goimage.RGBA {
 	}
 
 	// Scale on CPU using approximate bilinear interpolation (fast with good quality)
-	dstRect := goimage.Rect(0, 0, newWidth, newHeight)
-	scaled := goimage.NewRGBA(dstRect)
+	scaled := goimage.NewRGBA(goimage.Rect(0, 0, newWidth+2*pad, newHeight+2*pad))
+	dstRect := goimage.Rect(pad, pad, pad+newWidth, pad+newHeight)
 	xdraw.ApproxBiLinear.Scale(scaled, dstRect, src, bounds, draw.Over, nil)
 	return scaled
 }
