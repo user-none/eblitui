@@ -84,7 +84,6 @@ type App struct {
 	notification      *Notification
 	saveStateManager  *SaveStateManager
 	screenshotManager *ScreenshotManager
-	searchOverlay     *SearchOverlay
 
 	// Scan and clean managers
 	scanManager  *ScanManager
@@ -126,13 +125,14 @@ type App struct {
 	// thread each frame
 	rebuildPending atomic.Bool
 
-	// Guard to prevent input leaking from gameplay to UI screens.
-	// When the pause menu triggers a screen transition, the activation input
+	// Guard to prevent a held activation input from pressing a library
+	// button. When the pause menu triggers a screen transition, or Enter in
+	// the search field moves focus to a game, the activation input
 	// (Enter/Space/mouse click) may still be held. ebitenui's fresh widget
 	// state would interpret the held input as a new press, causing phantom
 	// clicks on the library screen. The guard suppresses UI input processing
 	// until all activation inputs are released.
-	gameplayTransitionGuard bool
+	activationGuard bool
 
 	// HiDPI: current device scale factor tracked across Layout calls
 	currentDPIScale float64
@@ -317,12 +317,6 @@ func (a *App) initManagers() {
 	a.inputManager = NewInputManager()
 	a.assignment = NewPlayerAssignment(a.systemInfo.Players)
 	a.shaderManager = shader.NewManager(a.systemInfo.PixelAspectRatio)
-	a.searchOverlay = NewSearchOverlay(func(text string) {
-		if a.state == StateLibrary {
-			a.libraryScreen.SetSearchText(text)
-			a.rebuildCurrentScreen()
-		}
-	})
 }
 
 // loadConfig loads and validates config.json. On failure it shows the
@@ -617,6 +611,8 @@ func (a *App) rebuildCurrentScreen() {
 		}
 		a.libraryScreen.SetLibrary(a.library)
 		a.libraryScreen.SetConfig(a.config)
+		// The new UI needs search bar widgets of its own
+		a.libraryScreen.NewSearchWidgets()
 		container = a.libraryScreen.Build()
 	case StateDetail:
 		// Save scroll position and focused button before rebuild so async
@@ -653,6 +649,80 @@ func (a *App) rebuildCurrentScreen() {
 
 	a.ui = &ebitenui.UI{Container: container}
 	a.lastBuildWidth = a.windowWidth // Track width for responsive rebuild detection
+	if a.state == StateLibrary {
+		a.syncSearchWindow()
+	}
+}
+
+// refreshLibrary rebuilds the library screen into the current UI,
+// keeping the UI's search bar window and the focus in it. A search text
+// change uses it in place of rebuildCurrentScreen, which makes a new UI.
+func (a *App) refreshLibrary() {
+	a.libraryScreen.SaveScrollPosition()
+	a.libraryScreen.SaveFocusState(a.ui.GetFocusedWidget())
+	a.ui.Container = a.libraryScreen.Build()
+	a.syncSearchWindow()
+	a.restorePendingFocus(a.libraryScreen)
+}
+
+// syncSearchWindow adds the library's search bar window to the UI while
+// the bar is open and places it
+func (a *App) syncSearchWindow() {
+	if w := a.libraryScreen.SearchWindow(); w != nil && !a.ui.IsWindowOpen(w) {
+		a.ui.AddWindow(w)
+	}
+	a.libraryScreen.PlaceSearch(a.windowWidth, a.windowHeight)
+}
+
+// openSearch opens the library's search bar, or returns to it when open,
+// and focuses its text field
+func (a *App) openSearch() {
+	if a.library.GameCount() == 0 {
+		return
+	}
+	if !a.libraryScreen.IsSearchOpen() {
+		a.libraryScreen.OpenSearch()
+		a.refreshLibrary()
+	}
+	if field := a.libraryScreen.SearchField(); field != nil {
+		a.ui.SetFocusedWidget(field)
+	}
+}
+
+// closeSearch closes the library's search bar, clearing the filter, and
+// focuses the game focused before it
+func (a *App) closeSearch() {
+	if w := a.libraryScreen.SearchWindow(); w != nil {
+		w.Close()
+	}
+	a.libraryScreen.CloseSearch()
+	a.refreshLibrary()
+}
+
+// handleSearchRequests carries out the search bar actions taken during
+// the UI update, then opens or returns to the bar for '/'
+func (a *App) handleSearchRequests() {
+	req := a.libraryScreen.TakeSearchRequests()
+	switch {
+	case req.Close:
+		a.closeSearch()
+	case req.Changed:
+		a.refreshLibrary()
+	}
+	if req.Submit && a.libraryScreen.IsSearchOpen() {
+		// Enter is still held; the guard keeps it from pressing the game
+		a.activationGuard = true
+		a.libraryScreen.FocusSearchResults()
+		a.restorePendingFocus(a.libraryScreen)
+		a.ensureFocusedVisible()
+	}
+
+	// Checked after the UI update, so the '/' typed this frame does not
+	// reach the field this opens. Typed into the focused field, it is text.
+	field := a.libraryScreen.SearchField()
+	if inpututil.IsKeyJustPressed(ebiten.KeySlash) && (field == nil || !field.IsFocused()) {
+		a.openSearch()
+	}
 }
 
 // mouseClickInProgress reports whether the left mouse button is held or
@@ -789,47 +859,31 @@ func (a *App) Update() error {
 			a.SwitchToScanProgress()
 		}
 	case StateLibrary:
-		// Guard: suppress UI processing until activation inputs from the
-		// gameplay transition are released. This prevents ebitenui's
-		// handleSubmit (Enter/Space) and mouse click detection from
-		// triggering phantom activations on library buttons.
-		if a.gameplayTransitionGuard {
+		// Guard: suppress UI processing until held activation inputs are
+		// released. This prevents ebitenui's handleSubmit (Enter/Space) and
+		// mouse click detection from triggering phantom activations on
+		// library buttons.
+		if a.activationGuard {
 			ebitenuiInput.Update()
 			ebitenuiInput.AfterUpdate()
 			if !ebiten.IsKeyPressed(ebiten.KeyEnter) &&
 				!ebiten.IsKeyPressed(ebiten.KeySpace) &&
 				!ebiten.IsMouseButtonPressed(ebiten.MouseButtonLeft) {
-				a.gameplayTransitionGuard = false
+				a.activationGuard = false
 			}
 			return nil
 		}
 
-		// Handle search overlay input first
-		if a.searchOverlay.IsActive() {
-			a.searchOverlay.HandleInput()
-		}
-
-		// Check for '/' to activate search (when not already active)
-		if inpututil.IsKeyJustPressed(ebiten.KeySlash) && !a.searchOverlay.IsActive() {
-			a.searchOverlay.Activate()
-		}
-
-		// ESC clears search if visible or active (before normal back handling)
-		if inpututil.IsKeyJustPressed(ebiten.KeyEscape) && (a.searchOverlay.IsVisible() || a.searchOverlay.IsActive()) {
-			a.searchOverlay.Clear()
-			return nil // Don't process as normal back
-		}
-
-		// Skip normal UI input if search is capturing
-		var nav UINavigation
-		if !a.searchOverlay.IsActive() {
-			nav = a.processUIInput()
-		}
+		nav := a.processUIInput()
+		a.libraryScreen.UpdateSearchInput()
 		a.ui.Update()
 		// Check if state changed during ui.Update (e.g., user clicked a game)
 		if a.state != StateLibrary {
 			return nil
 		}
+		a.libraryScreen.NoteFocus(a.ui.GetFocusedWidget())
+		a.handleSearchRequests()
+		a.libraryScreen.PlaceSearch(a.windowWidth, a.windowHeight)
 		// Update artwork graphics in place when background loader has new entries
 		a.libraryScreen.UpdateArtwork()
 		if !a.rebuildPending.Load() {
@@ -1084,6 +1138,11 @@ func (a *App) updatePlayerAssignment() {
 func (a *App) handleGamepadBack() {
 	switch a.state {
 	case StateLibrary:
+		// Close the search bar, clearing the filter, as its X does
+		if a.libraryScreen.IsSearchOpen() {
+			a.closeSearch()
+			return
+		}
 		// Focus the first toolbar button for quick navigation to top
 		a.libraryScreen.SetPendingFocus("toolbar-icon")
 	case StateDetail:
@@ -1149,9 +1208,6 @@ func (a *App) Draw(screen *ebiten.Image) {
 			a.ui.Draw(screen)
 		}
 		a.notification.Draw(screen)
-		if a.state == StateLibrary {
-			a.searchOverlay.Draw(screen)
-		}
 	} else {
 		// With effects/shaders - use preprocessing pipeline
 		var processed *ebiten.Image
@@ -1184,17 +1240,19 @@ func (a *App) Draw(screen *ebiten.Image) {
 
 		// Notification drawn after effects, before shaders
 		a.notification.Draw(processed)
-		if a.state == StateLibrary {
-			a.searchOverlay.Draw(processed)
-		}
 
 		// Apply shader chain to final screen (preprocess effects are skipped internally)
 		a.shaderManager.ApplyShaders(screen, processed, shaderIDs, picture)
 	}
 
 	// Save queued screenshots of the final frame's picture, after everything
-	// is drawn
-	a.screenshotManager.Flush(screen, picture.Rect(), a.gameplay.CurrentGameID())
+	// is drawn. The gameplay manager does not exist yet while the startup
+	// error screen shows.
+	gameID := ""
+	if a.gameplay != nil {
+		gameID = a.gameplay.CurrentGameID()
+	}
+	a.screenshotManager.Flush(screen, picture.Rect(), gameID)
 }
 
 // resizeSettleDelay is how long the window size must hold before the UI
@@ -1275,7 +1333,7 @@ func (a *App) SwitchToLibrary() {
 	// library screen first runs. Set a guard to suppress UI input processing
 	// until all activation inputs are released.
 	if a.state == StatePlaying {
-		a.gameplayTransitionGuard = true
+		a.activationGuard = true
 	}
 	a.leaveDetail()
 	a.previousState = a.state

@@ -66,8 +66,17 @@ type LibraryScreen struct {
 	artLoader *artworkLoader
 	artRefs   map[string]*artRef
 
-	// Search filter
-	searchText string
+	// Search filter, shown in a floating bar while searchOpen
+	searchText        string
+	searchOpen        bool
+	search            *searchBar // the bar's widgets; nil while closed
+	searchRequests    SearchRequests
+	searchFocusReturn bool // the next build focuses the game to return to
+
+	// The game focused last, for moving back to from the search bar, and
+	// the widget focused last, so NoteFocus looks up only a new one
+	lastGameKey string
+	lastFocused widget.Focuser
 }
 
 // NewLibraryScreen creates a new library screen. updates is nil when the
@@ -130,6 +139,8 @@ func (s *LibraryScreen) ClearArtworkCache() {
 func (s *LibraryScreen) Build() *widget.Container {
 	// Clear button references for fresh build
 	s.ClearFocusButtons()
+	// Runs once the build has registered the games
+	defer s.resolveSearchFocus()
 
 	view := s.config.Values().Library
 
@@ -207,15 +218,7 @@ func (s *LibraryScreen) buildFilteredEmptyState() *widget.Container {
 
 // buildSearchEmptyState creates the display when search returns no results
 func (s *LibraryScreen) buildSearchEmptyState() *widget.Container {
-	return widgets.EmptyState("No matches found", "Try a different search term or press ESC to clear", nil)
-}
-
-// SetSearchText sets the search filter text and resets scroll position
-func (s *LibraryScreen) SetSearchText(text string) {
-	s.searchText = text
-	// Reset scroll positions when search changes
-	s.iconScrollTop = 0
-	s.listScrollTop = 0
+	return widgets.EmptyState("No matches found", "Try a different search term or close the filter", nil)
 }
 
 // buildToolbar creates the library toolbar
@@ -1114,7 +1117,7 @@ func (s *LibraryScreen) setupNavigation(gridColumns int, showBar bool) {
 	if len(s.games) > 0 {
 		gameKeys := make([]string, len(s.games))
 		for i, game := range s.games {
-			gameKeys[i] = "game-" + game.GameID
+			gameKeys[i] = gameKeyPrefix + game.GameID
 		}
 
 		zoneType := types.NavZoneGrid
@@ -1136,6 +1139,13 @@ func (s *LibraryScreen) setupNavigation(gridColumns int, showBar bool) {
 			s.SetNavTransition("content", types.DirUp, "toolbar", types.NavIndexPreserve)
 		}
 	}
+
+	// The search bar's zone, below the games
+	above := "toolbar"
+	if showBar {
+		above = "update"
+	}
+	s.setupSearchNavigation(above)
 }
 
 // EnsureFocusedVisible scrolls the view to ensure the focused widget is visible

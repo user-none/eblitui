@@ -109,7 +109,8 @@ The app is a state machine that transitions between screens:
 - Grid (icon) and list view modes
 - Sort by title, last played, or play time
 - Favorites filter
-- Search overlay with keyboard filter
+- Title filter bar: `/` opens it; its X, Esc or controller B closes it
+  and clears the filter
 
 ### Gameplay
 
