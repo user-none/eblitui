@@ -51,4 +51,13 @@ func TestCRC16MatchesBitwise(t *testing.T) {
 	if got := crc16Update(crc16Update(0xFFFF, data[:1000]), data[1000:]); got != want {
 		t.Fatalf("crc16 in two parts = %#04x, want %#04x", got, want)
 	}
+	// Every length up to 40, so each tail after whole 8-byte groups is
+	// covered, from several starting values
+	for n := range 41 {
+		for _, start := range []uint16{0xFFFF, 0, 0x1234} {
+			if got, want := crc16Update(start, data[3:3+n]), crc16Bitwise(start, data[3:3+n]); got != want {
+				t.Fatalf("crc16Update(%#04x, %d bytes) = %#04x, want %#04x", start, n, got, want)
+			}
+		}
+	}
 }
