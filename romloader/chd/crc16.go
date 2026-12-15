@@ -10,10 +10,11 @@ func crc16(data []byte) uint16 {
 	return crc16Update(0xFFFF, data)
 }
 
-// crc16Update continues a CRC-16 over more data.
-func crc16Update(crc uint16, data []byte) uint16 {
-	for _, b := range data {
-		crc ^= uint16(b) << 8
+// crc16Table holds, for each value of the CRC's high byte, what the eight
+// bit steps of polynomial 0x1021 add to the CRC
+var crc16Table = func() (t [256]uint16) {
+	for i := range t {
+		crc := uint16(i) << 8
 		for range 8 {
 			if crc&0x8000 != 0 {
 				crc = crc<<1 ^ 0x1021
@@ -21,6 +22,16 @@ func crc16Update(crc uint16, data []byte) uint16 {
 				crc <<= 1
 			}
 		}
+		t[i] = crc
+	}
+	return t
+}()
+
+// crc16Update continues a CRC-16 over more data, a byte at a time through
+// crc16Table.
+func crc16Update(crc uint16, data []byte) uint16 {
+	for _, b := range data {
+		crc = crc<<8 ^ crc16Table[byte(crc>>8)^b]
 	}
 	return crc
 }
