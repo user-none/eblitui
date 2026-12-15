@@ -6,6 +6,7 @@ package chd
 import (
 	"errors"
 	"fmt"
+	"math/bits"
 )
 
 // decodeFLAC decodes raw FLAC frames (no stream header) from src and returns
@@ -115,17 +116,28 @@ func (r *flacBitReader) readSignedBits(n int) (int32, error) {
 	return int32(v), nil
 }
 
+// readUnary reads a unary code: the number of 0 bits before the next 1
+// bit, which it consumes. The zeros left in the buffered word are counted
+// in one step; the word is refilled only when they run out.
 func (r *flacBitReader) readUnary() (uint32, error) {
 	var count uint32
 	for {
-		bit, err := r.readBits(1)
-		if err != nil {
-			return 0, err
+		if r.nBits == 0 {
+			r.refill()
+			if r.nBits == 0 {
+				return 0, errors.New("flac: unexpected end of data")
+			}
 		}
-		if bit != 0 {
-			return count, nil
+		// The unread bits are the low nBits of bits; shifting them to the
+		// top drops any bits already read above them
+		v := r.bits << (64 - uint(r.nBits))
+		if v != 0 {
+			z := bits.LeadingZeros64(v)
+			r.nBits -= z + 1
+			return count + uint32(z), nil
 		}
-		count++
+		count += uint32(r.nBits)
+		r.nBits = 0
 	}
 }
 

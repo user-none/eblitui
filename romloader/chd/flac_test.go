@@ -652,3 +652,63 @@ func TestDecompressCDFLSubcodeLimit(t *testing.T) {
 		t.Fatalf("oversized subcode: expected errDecompressedTooLarge, got %v", err)
 	}
 }
+
+// readUnaryBitwise is the unary read one bit at a time, the definition
+// readUnary follows
+func readUnaryBitwise(r *flacBitReader) (uint32, error) {
+	var count uint32
+	for {
+		bit, err := r.readBits(1)
+		if err != nil {
+			return 0, err
+		}
+		if bit != 0 {
+			return count, nil
+		}
+		count++
+	}
+}
+
+// TestReadUnaryMatchesBitwise tests that readUnary returns what reading
+// one bit at a time does, and leaves the reader at the same bit, for
+// zero runs of every length up to past a refill, mixed with other reads,
+// and at the end of the data
+func TestReadUnaryMatchesBitwise(t *testing.T) {
+	data := make([]byte, 4096)
+	x := uint32(5)
+	for i := range data {
+		x = x*1103515245 + 12345
+		// Mostly sparse bytes, so long zero runs occur
+		if x>>28 < 6 {
+			data[i] = byte(x >> 16)
+		}
+	}
+	for i := 0; i < 64; i++ {
+		data[2000+i] = 0 // a run of 512 zero bits
+	}
+	a, b := newFlacBitReader(data), newFlacBitReader(data)
+	for step := 0; ; step++ {
+		got, gerr := a.readUnary()
+		want, werr := readUnaryBitwise(b)
+		if (gerr != nil) != (werr != nil) || got != want {
+			t.Fatalf("step %d: readUnary = %d, %v; bitwise = %d, %v", step, got, gerr, want, werr)
+		}
+		if gerr != nil {
+			break
+		}
+		// The readers may buffer different amounts; the bit position, what
+		// the bytes consumed are computed from, must match
+		if ap, bp := 8*a.pos-a.nBits, 8*b.pos-b.nBits; ap != bp {
+			t.Fatalf("step %d: reader at bit %d, bitwise at bit %d", step, ap, bp)
+		}
+		n := step % 13
+		va, ea := a.readBits(n)
+		vb, eb := b.readBits(n)
+		if va != vb || (ea != nil) != (eb != nil) {
+			t.Fatalf("step %d: readBits(%d) = %d, %v; want %d, %v", step, n, va, ea, vb, eb)
+		}
+		if ea != nil {
+			break
+		}
+	}
+}
