@@ -24,7 +24,10 @@ const (
 // syncPattern is the CD sector sync field (12 bytes).
 var syncPattern = [12]byte{0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00}
 
-func decompressCD(codec uint32, compressed []byte, framesPerHunk int, hunkBytes uint32, zstdDec *zstd.Decoder) ([]byte, error) {
+// decompressCD decodes a CD hunk compressed with codec. lzmaDec decodes
+// the base data of a cdlz hunk; a reader passes its own so its tables and
+// window are reused from hunk to hunk.
+func decompressCD(codec uint32, compressed []byte, framesPerHunk int, hunkBytes uint32, zstdDec *zstd.Decoder, lzmaDec *lzmaDecoder) ([]byte, error) {
 	// CDFL uses a different layout: raw FLAC frames followed by
 	// deflate-compressed subcode, with no ECC/length header.
 	if codec == codecCDFL {
@@ -83,7 +86,7 @@ func decompressCD(codec uint32, compressed []byte, framesPerHunk int, hunkBytes 
 	case codecCDLZ:
 		dictSize := lzmaDictSize(hunkBytes)
 		decompBase = func(data []byte, expectedSize int) ([]byte, error) {
-			return decompressLZMA(data, expectedSize, dictSize)
+			return decompressLZMA(lzmaDec, data, expectedSize, dictSize)
 		}
 		decompSubcode = deflateFunc
 	case codecCDZS:
@@ -245,8 +248,14 @@ func decompressDeflate(data []byte, limit int) ([]byte, error) {
 	return out, nil
 }
 
-func decompressLZMA(data []byte, expectedSize int, dictSize uint32) ([]byte, error) {
-	return decodeLZMA(data, expectedSize, 0x5D, dictSize)
+// decompressLZMA decodes CHD LZMA base data (properties 0x5D) with d. The
+// result may be d's window, valid until d decodes again; the caller copies
+// it into the hunk's frames before then.
+func decompressLZMA(d *lzmaDecoder, data []byte, expectedSize int, dictSize uint32) ([]byte, error) {
+	if d == nil {
+		d = new(lzmaDecoder)
+	}
+	return d.decodeAll(data, expectedSize, 0x5D, dictSize)
 }
 
 // lzmaDictSize computes the LZMA dictionary size for CHD.

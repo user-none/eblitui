@@ -44,6 +44,7 @@ type Reader struct {
 	cache         [cacheSlots]cacheEntry
 	cacheAge      uint64
 	zstdDec       *zstd.Decoder
+	lzmaDec       lzmaDecoder // reused for every cdlz hunk
 }
 
 // Track describes a single CD track from CHD metadata.
@@ -292,7 +293,7 @@ func (rd *Reader) getHunk(idx int) ([]byte, error) {
 func (rd *Reader) decompress(codec uint32, compressed []byte) ([]byte, error) {
 	switch codec {
 	case codecCDZL, codecCDLZ, codecCDFL, codecCDZS:
-		return decompressCD(codec, compressed, rd.framesPerHunk, rd.hunkBytes, rd.zstdDec)
+		return decompressCD(codec, compressed, rd.framesPerHunk, rd.hunkBytes, rd.zstdDec, &rd.lzmaDec)
 	default:
 		return nil, fmt.Errorf("unsupported codec %08x", codec)
 	}

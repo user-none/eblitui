@@ -72,11 +72,10 @@ func TestLzmaDictSize(t *testing.T) {
 	}
 }
 
-func TestMakeProbs(t *testing.T) {
-	probs := makeProbs(100)
-	if len(probs) != 100 {
-		t.Fatalf("len(probs) = %d, want 100", len(probs))
-	}
+func TestResetProbs(t *testing.T) {
+	probs := make([]uint16, 100)
+	probs[7] = 5
+	resetProbs(probs)
 	for i, p := range probs {
 		if p != 1024 {
 			t.Errorf("probs[%d] = %d, want 1024", i, p)
@@ -117,7 +116,8 @@ func TestRangeDecoderDecodeTree(t *testing.T) {
 		rng:  0xFFFFFFFF,
 		code: 0x00000000,
 	}
-	probs := makeProbs(16) // 4-bit tree needs 16 entries (1..15 used)
+	probs := make([]uint16, 16) // 4-bit tree needs 16 entries (1..15 used)
+	resetProbs(probs)
 	val := rd.decodeTree(probs, 4)
 	// With code=0, all bits should decode as 0 -> value 0
 	if val != 0 {
@@ -155,26 +155,22 @@ func TestDecodeLZMAWithDstSize(t *testing.T) {
 }
 
 func TestCopyMatchWrap(t *testing.T) {
-	// Verify dictionary wrapping during match copy.
-	d := &lzmaDecoder{
-		dictSize: 8,
-		dict:     make([]byte, 8),
-		dictPos:  6,
-		rep0:     0, // distance 0 means copy from dictPos-1
+	// A match copied across the end of the window wraps to its start
+	d := &lzmaDecoder{window: make([]byte, 8), wpos: 6, total: 6, rep0: 0}
+	d.window[5] = 0xAA
+	d.copyMatch(4)
+	// rep0=0 is distance 1: each byte repeats the one before it, written
+	// at 6, 7, then 0 and 1 after the wrap
+	want := []byte{0xAA, 0xAA, 0, 0, 0, 0xAA, 0xAA, 0xAA}
+	if !bytes.Equal(d.window, want) || d.wpos != 2 || d.total != 10 {
+		t.Errorf("window %v wpos %d total %d, want %v wpos 2 total 10", d.window, d.wpos, d.total, want)
 	}
-	// Place known bytes at the end of the dict
-	d.dict[5] = 0xAA
-	d.dict[6] = 0xBB
-	d.dict[7] = 0xCC
 
-	var out []byte
-	d.copyMatch(4, &out)
-
-	// rep0=0 means distance 1: copy previous byte each time
-	// dictPos=6, prev=dict[5]=0xAA, then keeps copying 0xAA
-	expected := []byte{0xAA, 0xAA, 0xAA, 0xAA}
-	if !bytes.Equal(out, expected) {
-		t.Errorf("copyMatch output: got %v, want %v", out, expected)
+	// A non-overlapping match is copied as a block
+	d = &lzmaDecoder{window: []byte{1, 2, 3, 4, 0, 0, 0, 0}, wpos: 4, total: 4, rep0: 3}
+	d.copyMatch(4)
+	if !bytes.Equal(d.window, []byte{1, 2, 3, 4, 1, 2, 3, 4}) || d.wpos != 0 {
+		t.Errorf("window %v wpos %d, want 1 2 3 4 1 2 3 4 wpos 0", d.window, d.wpos)
 	}
 }
 
