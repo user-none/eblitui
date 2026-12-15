@@ -4,13 +4,17 @@
 package main
 
 import (
+	"context"
 	"crypto/md5"
 	"crypto/sha1"
 	"errors"
 	"fmt"
+	"hash"
 	"hash/crc32"
 	"strings"
 	"testing"
+
+	"github.com/user-none/eblitui/romloader"
 )
 
 // fakeTrack describes one track of a fakeDisc.
@@ -57,6 +61,34 @@ func (d *fakeDisc) ReadSector(lba int) ([]byte, error) {
 		copy(data[16:], d.header)
 	}
 	return data, nil
+}
+
+// Hash feeds the sectors of track, or of every track for WholeDisc, to the
+// hashes, as romloader's Hash does
+func (d *fakeDisc) Hash(_ context.Context, track int, hashes ...hash.Hash) error {
+	return hashSectors(d, track, hashes)
+}
+
+// hashSectors feeds the sectors of track of d, or of every track for
+// WholeDisc, to the hashes through ReadSector
+func hashSectors(d discReader, track int, hashes []hash.Hash) error {
+	first, last := track, track
+	if track == romloader.WholeDisc {
+		first, last = 0, d.NumTracks()-1
+	}
+	for i := first; i <= last; i++ {
+		_, _, frames, _, start, _ := d.Track(i)
+		for s := 0; s < frames; s++ {
+			data, err := d.ReadSector(start + s)
+			if err != nil {
+				return err
+			}
+			for _, h := range hashes {
+				h.Write(data)
+			}
+		}
+	}
+	return nil
 }
 
 // concatTracks rebuilds the exact byte stream hashDisc feeds its hashers for
@@ -415,6 +447,9 @@ type errDisc struct{}
 func (e *errDisc) NumTracks() int { return 1 }
 func (e *errDisc) Track(i int) (int, string, int, int, int, uint8) {
 	return 1, "MODE1", 5, 0, 0, 0x41
+}
+func (e *errDisc) Hash(_ context.Context, track int, hashes ...hash.Hash) error {
+	return hashSectors(e, track, hashes)
 }
 func (e *errDisc) ReadSector(lba int) ([]byte, error) {
 	if lba == 0 {

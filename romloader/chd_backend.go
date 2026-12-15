@@ -4,7 +4,9 @@
 package romloader
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/user-none/eblitui/romloader/chd"
@@ -62,4 +64,27 @@ func (b *chdBackend) TrackIndex(i, n int) (indexNumber int, lba int) {
 func (b *chdBackend) Close() error {
 	b.rd.Close()
 	return b.f.Close()
+}
+
+// hashTracks is the CHD fast path for Disc.Hash: each track's sectors in
+// order through the reader's Sectors, which fetches each hunk once
+func (b *chdBackend) hashTracks(ctx context.Context, first, last int, w io.Writer) error {
+	for i := first; i <= last; i++ {
+		_, _, frames, _, start, _ := b.Track(i)
+		n := 0
+		err := b.rd.Sectors(start, frames, func(sector []byte) error {
+			if n%1024 == 0 {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+			}
+			n++
+			_, err := w.Write(sector)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

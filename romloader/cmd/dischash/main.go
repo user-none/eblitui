@@ -19,11 +19,14 @@
 // sectors, size, CRC-32, MD5, SHA-1) followed by a Total row carrying the
 // summed length, sector count, byte size, and the overall CRC-32.
 //
-// Hashing is a single streaming pass: each sector is read once and fed to the
-// active hashers, so memory use is independent of disc size.
+// Hashing goes through romloader's Disc.Hash, a single streaming pass that
+// reads each image format in large blocks: each sector is read once and fed
+// to the active hashers, so memory use is independent of disc size. With
+// -dir, up to -j discs are hashed at once.
 package main
 
 import (
+	"context"
 	"crypto/md5"
 	"crypto/sha1"
 	"errors"
@@ -51,7 +54,11 @@ type discReader interface {
 	ReadSector(lba int) ([]byte, error)
 	NumTracks() int
 	Track(i int) (number int, typ string, frames int, pregap int, startLBA int, control uint8)
+	Hash(ctx context.Context, track int, hashes ...hash.Hash) error
 }
+
+// rawSectorBytes is the size of a raw sector as romloader returns it
+const rawSectorBytes = 2352
 
 // trackResult holds the per-track hashes and sizes gathered in verbose mode.
 type trackResult struct {
@@ -257,9 +264,10 @@ func openAndHash(path string, verbose bool) (*discResult, error) {
 // row rather than treated as a hard failure.
 var errUnreadable = errors.New("no tracks; unsupported or unreadable disc")
 
-// hashDisc streams every track's sectors through the overall CRC-32 hasher and,
-// in verbose mode, through per-track CRC-32/MD5/SHA-1 hashers. Each sector is
-// read exactly once.
+// hashDisc hashes the disc through romloader's Hash, which reads each image
+// format in large blocks: the whole disc through the overall CRC-32 in one
+// pass, or in verbose mode each track through its own CRC-32, MD5 and SHA-1
+// and the overall CRC-32 together. Each sector is read once.
 func hashDisc(d discReader, verbose bool) (*discResult, error) {
 	if d.NumTracks() == 0 {
 		return nil, errUnreadable
@@ -268,55 +276,44 @@ func hashDisc(d discReader, verbose bool) (*discResult, error) {
 	res := &discResult{}
 	res.system, res.id, res.name = identifyDisc(d)
 
-	overall := crc32.NewIEEE()
 	n := d.NumTracks()
 	for i := 0; i < n; i++ {
-		number, typ, frames, pregap, startLBA, _ := d.Track(i)
+		number, _, frames, _, startLBA, _ := d.Track(i)
 		if frames < 0 || startLBA < 0 {
 			return nil, fmt.Errorf("track %d: invalid TOC (startLBA=%d frames=%d)",
 				number, startLBA, frames)
 		}
-
-		var tcrc hash.Hash32
-		var tmd5, tsha1 hash.Hash
-		if verbose {
-			tcrc = crc32.NewIEEE()
-			tmd5 = md5.New()
-			tsha1 = sha1.New()
-		}
-
-		var trackBytes int64
-		for s := 0; s < frames; s++ {
-			lba := startLBA + s
-			data, err := d.ReadSector(lba)
-			if err != nil {
-				return nil, fmt.Errorf("track %d: read sector %d: %w", number, lba, err)
-			}
-			overall.Write(data)
-			if verbose {
-				tcrc.Write(data)
-				tmd5.Write(data)
-				tsha1.Write(data)
-			}
-			trackBytes += int64(len(data))
-		}
-
 		res.totalSectors += frames
-		res.totalBytes += trackBytes
-		if verbose {
-			res.tracks = append(res.tracks, trackResult{
-				number: number,
-				typ:    typ,
-				pregap: pregap,
-				frames: frames,
-				bytes:  trackBytes,
-				crc32:  tcrc.Sum32(),
-				md5:    tmd5.Sum(nil),
-				sha1:   tsha1.Sum(nil),
-			})
-		}
+		res.totalBytes += int64(frames) * rawSectorBytes
 	}
 
+	ctx := context.Background()
+	overall := crc32.NewIEEE()
+	if !verbose {
+		if err := d.Hash(ctx, romloader.WholeDisc, overall); err != nil {
+			return nil, err
+		}
+		res.overallCRC = overall.Sum32()
+		return res, nil
+	}
+
+	for i := 0; i < n; i++ {
+		number, typ, frames, pregap, _, _ := d.Track(i)
+		tcrc, tmd5, tsha1 := crc32.NewIEEE(), md5.New(), sha1.New()
+		if err := d.Hash(ctx, i, overall, tcrc, tmd5, tsha1); err != nil {
+			return nil, fmt.Errorf("track %d: %w", number, err)
+		}
+		res.tracks = append(res.tracks, trackResult{
+			number: number,
+			typ:    typ,
+			pregap: pregap,
+			frames: frames,
+			bytes:  int64(frames) * rawSectorBytes,
+			crc32:  tcrc.Sum32(),
+			md5:    tmd5.Sum(nil),
+			sha1:   tsha1.Sum(nil),
+		})
+	}
 	res.overallCRC = overall.Sum32()
 	return res, nil
 }

@@ -168,6 +168,46 @@ func (rd *Reader) ReadSector(lba int) ([]byte, error) {
 	return hunkData[off : off+cdSectorSize], nil
 }
 
+// Sectors calls fn with the raw 2352-byte data of count sectors from lba,
+// in order, as ReadSector returns them. The sectors must lie in one track.
+// Each hunk is fetched once for all its sectors. The slice passed to fn is
+// valid only during the call. An error from fn stops the walk and is
+// returned.
+func (rd *Reader) Sectors(lba, count int, fn func(sector []byte) error) error {
+	if count <= 0 {
+		return nil
+	}
+	frame, err := rd.lbaToFrame(lba)
+	if err != nil {
+		return err
+	}
+	if rd.trackOf(lba) != rd.trackOf(lba+count-1) {
+		return fmt.Errorf("chd: sectors %d to %d are not in one track", lba, lba+count-1)
+	}
+	if _, err := rd.lbaToFrame(lba + count - 1); err != nil {
+		return err
+	}
+	for count > 0 {
+		hunkIdx := frame / rd.framesPerHunk
+		hunkData, err := rd.getHunk(hunkIdx)
+		if err != nil {
+			return fmt.Errorf("chd: reading hunk %d: %w", hunkIdx, err)
+		}
+		for f := frame % rd.framesPerHunk; f < rd.framesPerHunk && count > 0; f++ {
+			off := f * cdFrameSize
+			if off+cdSectorSize > len(hunkData) {
+				return fmt.Errorf("chd: frame %d out of hunk bounds", f)
+			}
+			if err := fn(hunkData[off : off+cdSectorSize]); err != nil {
+				return err
+			}
+			frame++
+			count--
+		}
+	}
+	return nil
+}
+
 // Tracks returns a copy of the track list.
 func (rd *Reader) Tracks() []Track {
 	out := make([]Track, len(rd.tracks))
@@ -181,6 +221,17 @@ func (rd *Reader) Close() {
 		rd.zstdDec.Close()
 		rd.zstdDec = nil
 	}
+}
+
+// trackOf returns the index of the track whose LBAs start at or before
+// lba, the last such track, or -1 when lba is before the first track
+func (rd *Reader) trackOf(lba int) int {
+	for i := len(rd.tracks) - 1; i >= 0; i-- {
+		if lba >= rd.tracks[i].startLBA {
+			return i
+		}
+	}
+	return -1
 }
 
 func (rd *Reader) lbaToFrame(lba int) (int, error) {

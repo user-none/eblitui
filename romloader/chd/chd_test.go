@@ -763,3 +763,61 @@ func TestOpenHeaderLength(t *testing.T) {
 		}
 	}
 }
+
+// TestSectorsMatchesReadSector tests that Sectors passes each track's
+// sectors exactly as ReadSector returns them, across hunk boundaries and
+// for an audio track, whose samples are converted
+func TestSectorsMatchesReadSector(t *testing.T) {
+	var hunks []testHunk
+	for h := range 3 {
+		data := make([]byte, testFramesPerHunk*cdFrameSize)
+		for i := range data {
+			data[i] = byte(i*7 + h*31)
+		}
+		hunks = append(hunks, testHunk{comp: compNone, data: data})
+	}
+	c := mapTestCHD(hunks...)
+	c.tracks = []string{
+		"TRACK:1 TYPE:MODE1_RAW SUBTYPE:NONE FRAMES:12",
+		"TRACK:2 TYPE:AUDIO SUBTYPE:NONE FRAMES:12",
+	}
+	rd, err := openTestCHD(t, c)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer rd.Close()
+	for _, tr := range rd.Tracks() {
+		var want, got []byte
+		for s := range tr.Frames {
+			sector, err := rd.ReadSector(tr.StartLBA() + s)
+			if err != nil {
+				t.Fatalf("ReadSector: %v", err)
+			}
+			want = append(want, sector...)
+		}
+		// From the middle of the track too, so a walk can start inside a hunk
+		for _, skip := range []int{0, 5} {
+			got = got[:0]
+			err := rd.Sectors(tr.StartLBA()+skip, tr.Frames-skip, func(sector []byte) error {
+				got = append(got, sector...)
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("track %d: Sectors: %v", tr.Number, err)
+			}
+			if !bytes.Equal(got, want[skip*cdSectorSize:]) {
+				t.Errorf("track %d from sector %d: Sectors differs from ReadSector", tr.Number, skip)
+			}
+		}
+	}
+	// A range running past its track is refused, and an error from fn
+	// stops the walk
+	if err := rd.Sectors(0, 13, func([]byte) error { return nil }); err == nil {
+		t.Error("range past the track accepted")
+	}
+	stop := errors.New("stop")
+	calls := 0
+	if err := rd.Sectors(0, 12, func([]byte) error { calls++; return stop }); err != stop || calls != 1 {
+		t.Errorf("fn error: err %v after %d calls, want stop after 1", err, calls)
+	}
+}
