@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"testing"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // twoTrackReader builds a Reader whose track table is a data track followed by
@@ -154,7 +156,7 @@ func TestSwapFramesSecondHunk(t *testing.T) {
 	checkFrames(t, rd, h1, allTrue)
 }
 
-// deflateRaw raw-deflate-compresses data the way decompressDeflate expects.
+// deflateRaw raw-deflate-compresses data the way deflateDecoder expects.
 func deflateRaw(t *testing.T, data []byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -229,13 +231,15 @@ func TestDecompressCDZLStraddleSwapsAudioOnly(t *testing.T) {
 	checkFrames(t, rd, out, []bool{false, false, false, false, true, true, true, true})
 }
 
-// TestDecompressDeflateLimit tests that inflating stops with an error once
-// the output passes the limit, and output exactly at the limit is kept.
-func TestDecompressDeflateLimit(t *testing.T) {
+// TestDeflateDecodeLimit tests that inflating stops with an error once the
+// output passes the limit, and output exactly at the limit is kept.
+func TestDeflateDecodeLimit(t *testing.T) {
 	data := bytes.Repeat([]byte{0xA5}, 1000)
 	comp := deflateRaw(t, data)
 
-	out, err := decompressDeflate(comp, len(data))
+	var d deflateDecoder
+	var buf []byte
+	out, err := d.decode(&buf, comp, len(data))
 	if err != nil {
 		t.Fatalf("at limit: %v", err)
 	}
@@ -243,8 +247,55 @@ func TestDecompressDeflateLimit(t *testing.T) {
 		t.Fatal("at limit: output does not match input")
 	}
 
-	if _, err := decompressDeflate(comp, len(data)-1); !errors.Is(err, errDecompressedTooLarge) {
+	if _, err := d.decode(&buf, comp, len(data)-1); !errors.Is(err, errDecompressedTooLarge) {
 		t.Fatalf("over limit: expected errDecompressedTooLarge, got %v", err)
+	}
+}
+
+// TestDeflateDecodeReuse tests that one decoder and one buffer decode
+// stream after stream, including after a stream that failed, and that the
+// buffer is not replaced once it is large enough.
+func TestDeflateDecodeReuse(t *testing.T) {
+	a := bytes.Repeat([]byte("first stream "), 50)
+	b := bytes.Repeat([]byte{0x00, 0x11, 0x22}, 300)
+	compA := deflateRaw(t, a)
+	compB := deflateRaw(t, b)
+	corrupt := []byte{0xFF, 0xFF, 0xFF, 0xFF}
+	const limit = 1000
+
+	var d deflateDecoder
+	var buf []byte
+	steps := []struct {
+		comp []byte
+		want []byte
+	}{
+		{compA, a},
+		{compB, b},
+		{corrupt, nil},
+		{compA[:len(compA)/2], nil},
+		{compB, b},
+		{compA, a},
+	}
+	for i, st := range steps {
+		out, err := d.decode(&buf, st.comp, limit)
+		if st.want == nil {
+			if err == nil {
+				t.Fatalf("step %d: expected an error for a bad stream", i)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+		if !bytes.Equal(out, st.want) {
+			t.Fatalf("step %d: output does not match input", i)
+		}
+		if &out[0] != &buf[0] {
+			t.Fatalf("step %d: output is not in the scratch buffer", i)
+		}
+	}
+	if cap(buf) != limit+1 {
+		t.Fatalf("buffer capacity %d, want %d", cap(buf), limit+1)
 	}
 }
 
@@ -296,4 +347,72 @@ func TestSwapFramesPaddingUntouched(t *testing.T) {
 	// audio=false: data frames 0-4 swapped, padding 5-7 left alone.
 	rd.swapFrames(0, hunk, false)
 	checkFrames(t, rd, hunk, []bool{true, true, true, true, true, false, false, false})
+}
+
+// TestCDFrames tests building frames from sectors and subcode: a frame
+// whose flag bit is set, counting from the least significant bit of the
+// first byte, gets its sync and P/Q parity back, other frames are copied
+// as they are, subcode missing from the end is left zero, and sector data
+// short of the hunk is refused
+func TestCDFrames(t *testing.T) {
+	const n = 9 // frame 8's flag is bit 0 of the second byte
+	rd := &Reader{framesPerHunk: n}
+	sectors := make([]byte, n*cdSectorSize)
+	for i := range sectors {
+		sectors[i] = byte(i * 7)
+	}
+	sub := bytes.Repeat([]byte{0x5A}, 4*cdSubcodeSize)
+	flags := []byte{0b00000010, 0b00000001} // frames 1 and 8
+
+	out, err := rd.cdFrames(sectors, sub, flags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range n {
+		frame := out[i*cdFrameSize : (i+1)*cdFrameSize]
+		want := append([]byte(nil), sectors[i*cdSectorSize:(i+1)*cdSectorSize]...)
+		if i == 1 || i == 8 {
+			copy(want, cdSync[:])
+			rebuildParity(want)
+		}
+		if !bytes.Equal(frame[:cdSectorSize], want) {
+			t.Errorf("frame %d sector does not match", i)
+		}
+		wantSub := make([]byte, cdSubcodeSize)
+		if i < 4 {
+			copy(wantSub, sub[i*cdSubcodeSize:])
+		}
+		if !bytes.Equal(frame[cdSectorSize:], wantSub) {
+			t.Errorf("frame %d subcode does not match", i)
+		}
+	}
+
+	if _, err := rd.cdFrames(sectors[:len(sectors)-1], sub, flags); err == nil {
+		t.Error("sector data one byte short accepted")
+	}
+}
+
+// TestDecompressZstdLimit tests that zstd output past the limit is refused
+// and output at the limit is kept in the scratch buffer
+func TestDecompressZstdLimit(t *testing.T) {
+	data := bytes.Repeat([]byte{0x33}, 500)
+	enc, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comp := enc.EncodeAll(data, nil)
+	dec, err := zstd.NewReader(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+
+	var buf []byte
+	out, err := decompressZstd(&buf, comp, dec, len(data))
+	if err != nil || !bytes.Equal(out, data) {
+		t.Fatalf("at limit: %d bytes, %v", len(out), err)
+	}
+	if _, err := decompressZstd(&buf, comp, dec, len(data)-1); !errors.Is(err, errDecompressedTooLarge) {
+		t.Fatalf("over limit: expected errDecompressedTooLarge, got %v", err)
+	}
 }

@@ -17,9 +17,14 @@ const (
 )
 
 var (
-	gfExp  [256]byte
-	gfLog  [256]byte
-	gfInv3 byte
+	gfExp [256]byte
+	gfLog [256]byte
+
+	// Products of every byte with the constants the parity uses: alpha,
+	// alpha^2 and the inverse of 3 (1 + alpha)
+	gfMulAlpha  [256]byte
+	gfMulAlpha2 [256]byte
+	gfMulInv3   [256]byte
 )
 
 func init() {
@@ -32,7 +37,12 @@ func init() {
 			x ^= gfPrimitive
 		}
 	}
-	gfInv3 = gfExp[(255-int(gfLog[3]))%255]
+	inv3 := gfExp[(255-int(gfLog[3]))%255]
+	for i := range 256 {
+		gfMulAlpha[i] = gfMul(byte(i), gfExp[1])
+		gfMulAlpha2[i] = gfMul(byte(i), gfExp[2])
+		gfMulInv3[i] = gfMul(byte(i), inv3)
+	}
 }
 
 func gfMul(a, b byte) byte {
@@ -42,13 +52,13 @@ func gfMul(a, b byte) byte {
 	return gfExp[(int(gfLog[a])+int(gfLog[b]))%255]
 }
 
-// eccGenerate fills the P/Q parity of a sector in place from the bytes as
+// rebuildParity fills the P/Q parity of a sector in place from the bytes as
 // stored. CHD compression strips only the sync and the P/Q parity from a
 // flagged sector; the header, EDC and the rest are stored, so only the parity
 // is rebuilt. For a Mode 2 sector the four header bytes count as zero in the
 // parity, as the Mode 2 Form 1 layout requires. Buffers shorter than a full
 // sector are left unmodified.
-func eccGenerate(sector []byte) {
+func rebuildParity(sector []byte) {
 	if len(sector) < sectorBytes {
 		return
 	}
@@ -76,28 +86,37 @@ func eccGenerate(sector []byte) {
 func eccPlane(p *[rspcWords]byte) {
 	// 43 P-vectors, each a (26,24) code: data words 43*mp+np (mp 0..23),
 	// parity words 1032+np and 1075+np.
+	// The weighted sum d1 = sum of b(mp)*alpha^(25-mp) is taken in Horner
+	// form: h = h*alpha ^ b over the data words gives sum b(mp)*alpha^(23-mp),
+	// and one multiply by alpha^2 completes it.
 	for np := 0; np < 43; np++ {
-		var d0, d1 byte
-		for mp := 0; mp < 24; mp++ {
-			b := p[43*mp+np]
+		var d0, h byte
+		for idx := np; idx < 1032; idx += 43 {
+			b := p[idx]
 			d0 ^= b
-			d1 ^= gfMul(b, gfExp[25-mp])
+			h = gfMulAlpha[h] ^ b
 		}
-		p0 := gfMul(d0^d1, gfInv3)
+		p0 := gfMulInv3[d0^gfMulAlpha2[h]]
 		p[1032+np] = p0
 		p[1075+np] = d0 ^ p0
 	}
 
 	// 26 Q-vectors, each a (45,43) code: data words (44*mq+43*nq) mod 1118
-	// (mq 0..42), parity words 1118+nq and 1144+nq.
+	// (mq 0..42), parity words 1118+nq and 1144+nq. The weights are
+	// alpha^(44-mq), so the Horner sum again needs a final alpha^2.
 	for nq := 0; nq < 26; nq++ {
-		var d0, d1 byte
+		var d0, h byte
+		idx := 43 * nq
 		for mq := 0; mq < 43; mq++ {
-			b := p[(44*mq+43*nq)%1118]
+			b := p[idx]
 			d0 ^= b
-			d1 ^= gfMul(b, gfExp[44-mq])
+			h = gfMulAlpha[h] ^ b
+			idx += 44
+			if idx >= 1118 {
+				idx -= 1118
+			}
 		}
-		p0 := gfMul(d0^d1, gfInv3)
+		p0 := gfMulInv3[d0^gfMulAlpha2[h]]
 		p[1118+nq] = p0
 		p[1144+nq] = d0 ^ p0
 	}

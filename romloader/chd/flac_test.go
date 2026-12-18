@@ -643,12 +643,12 @@ func TestDecompressCDFLSubcodeLimit(t *testing.T) {
 	audio := flacStereoConstant(framesPerHunk*cdSectorSize/4, 0, 0)
 
 	exact := append(append([]byte{}, audio...), deflateRaw(t, make([]byte, framesPerHunk*cdSubcodeSize))...)
-	if _, err := decompressCDFL(exact, framesPerHunk); err != nil {
+	if _, err := (&Reader{framesPerHunk: framesPerHunk}).decompressCDFL(exact); err != nil {
 		t.Fatalf("exact subcode: %v", err)
 	}
 
 	over := append(append([]byte{}, audio...), deflateRaw(t, make([]byte, framesPerHunk*cdSubcodeSize+1))...)
-	if _, err := decompressCDFL(over, framesPerHunk); !errors.Is(err, errDecompressedTooLarge) {
+	if _, err := (&Reader{framesPerHunk: framesPerHunk}).decompressCDFL(over); !errors.Is(err, errDecompressedTooLarge) {
 		t.Fatalf("oversized subcode: expected errDecompressedTooLarge, got %v", err)
 	}
 }

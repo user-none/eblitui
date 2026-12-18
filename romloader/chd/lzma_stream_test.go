@@ -98,7 +98,7 @@ func TestLZMADecodeSteps(t *testing.T) {
 
 // TestLZMADecoderReuse tests that a reset decoder decodes the next stream
 // as a new one would, including with a declared dictionary far larger
-// than the output, as CHD declares
+// than the output
 func TestLZMADecoderReuse(t *testing.T) {
 	hunk, wrap := lzmaTestData(18816, 7), lzmaTestData(65536, 1)
 	var d lzmaDecoder
@@ -142,5 +142,20 @@ func TestDecodeLZMACorrupt(t *testing.T) {
 		}
 		decodeLZMA(bad, 0, 0x5D, lzmaMinWindow)
 		decodeLZMA(bad, 65536, 0x5D, 1<<16)
+	}
+}
+
+// TestDecompressLZMAHunkDictionary tests that CD hunk base data decodes
+// with the hunk size as its dictionary: lzma_hunk.bin is the base data of
+// an 8-frame hunk
+func TestDecompressLZMAHunkDictionary(t *testing.T) {
+	const frames = 8
+	want := lzmaTestData(frames*cdSectorSize, 7)
+	got, err := decompressLZMA(nil, readStream(t, "lzma_hunk.bin"), len(want), frames*cdFrameSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("decoded %d bytes that do not match the %d encoded", len(got), len(want))
 	}
 }

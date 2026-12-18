@@ -1,6 +1,9 @@
 package chd
 
-import "testing"
+import (
+	"math/rand/v2"
+	"testing"
+)
 
 // makeSector builds a sector with sync, a header for the given mode, a
 // deterministic user-data pattern and a stand-in EDC. The P/Q parity region
@@ -74,7 +77,7 @@ func checkParity(t *testing.T, s []byte, zeroHeader bool) {
 	}
 }
 
-// checkOnlyParityChanged fails if eccGenerate changed any byte outside the
+// checkOnlyParityChanged fails if rebuildParity changed any byte outside the
 // P/Q parity region (sector bytes 2076-2351).
 func checkOnlyParityChanged(t *testing.T, before, after []byte) {
 	t.Helper()
@@ -93,7 +96,7 @@ func TestECCParity(t *testing.T) {
 	for _, mode := range []byte{1, 2} {
 		s := makeSector(9, mode)
 		before := append([]byte(nil), s...)
-		eccGenerate(s)
+		rebuildParity(s)
 		checkParity(t, s, mode == 2)
 		checkOnlyParityChanged(t, before, s)
 	}
@@ -105,8 +108,8 @@ func TestECCMode2IgnoresHeader(t *testing.T) {
 	a := makeSector(4, 2)
 	b := makeSector(4, 2)
 	b[12], b[13], b[14] = 0x12, 0x34, 0x56
-	eccGenerate(a)
-	eccGenerate(b)
+	rebuildParity(a)
+	rebuildParity(b)
 	if string(a[2076:]) != string(b[2076:]) {
 		t.Fatal("Mode 2 parity changed with the header address")
 	}
@@ -114,14 +117,14 @@ func TestECCMode2IgnoresHeader(t *testing.T) {
 
 func TestShortBufferIgnored(t *testing.T) {
 	s := make([]byte, 100)
-	eccGenerate(s) // must not panic
+	rebuildParity(s) // must not panic
 }
 
-// TestMode1ECCSnapshot checks eccGenerate produces the expected P/Q parity
+// TestMode1ECCSnapshot checks rebuildParity produces the expected P/Q parity
 // bytes for a fixed synthetic Mode 1 sector.
 func TestMode1ECCSnapshot(t *testing.T) {
 	s := makeSector(9, 1)
-	eccGenerate(s)
+	rebuildParity(s)
 
 	wantP := []byte{0xa2, 0x61, 0xc8, 0x4b, 0xc4, 0xcf, 0x7f, 0xdd}
 	if got := s[2076:2084]; string(got) != string(wantP) {
@@ -130,5 +133,23 @@ func TestMode1ECCSnapshot(t *testing.T) {
 	wantQ := []byte{0x11, 0x6e, 0x65, 0x11, 0x7d, 0x13, 0xb0, 0xa4}
 	if got := s[2248:2256]; string(got) != string(wantQ) {
 		t.Errorf("Q-parity head = % x, want % x", got, wantQ)
+	}
+}
+
+// TestECCParityRandomSectors checks the parity equations and that only the
+// parity changes for many sectors of pseudo-random data in both modes, so
+// every data word position takes many values.
+func TestECCParityRandomSectors(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i := range 200 {
+		mode := byte(1 + i%2)
+		s := makeSector(0, mode)
+		for j := 16; j < 2076; j++ {
+			s[j] = byte(rng.Uint32())
+		}
+		before := append([]byte(nil), s...)
+		rebuildParity(s)
+		checkParity(t, s, mode == 2)
+		checkOnlyParityChanged(t, before, s)
 	}
 }

@@ -44,7 +44,16 @@ type Reader struct {
 	cache         [cacheSlots]cacheEntry
 	cacheAge      uint64
 	zstdDec       *zstd.Decoder
-	lzmaDec       lzmaDecoder // reused for every cdlz hunk
+	lzmaDec       lzmaDecoder    // reused for every cdlz hunk
+	inflate       deflateDecoder // reused for every deflate stream
+
+	// Scratch buffers reused from hunk to hunk: the compressed hunk as
+	// read, and its decoded sector data and subcode. A decoded hunk is not
+	// one of them, since the cache keeps it and ReadSector returns parts
+	// of it.
+	compBuf   []byte
+	sectorBuf []byte
+	subBuf    []byte
 }
 
 // Track describes a single CD track from CHD metadata.
@@ -300,7 +309,10 @@ func (rd *Reader) getHunk(idx int) ([]byte, error) {
 		if entry.compression > 3 {
 			return nil, fmt.Errorf("unsupported compression type %d", entry.compression)
 		}
-		compressed := make([]byte, entry.length)
+		if cap(rd.compBuf) < int(entry.length) {
+			rd.compBuf = make([]byte, entry.length)
+		}
+		compressed := rd.compBuf[:entry.length]
 		if _, err := rd.r.ReadAt(compressed, int64(entry.offset)); err != nil {
 			return nil, fmt.Errorf("reading compressed data: %w", err)
 		}
@@ -313,7 +325,7 @@ func (rd *Reader) getHunk(idx int) ([]byte, error) {
 			return nil, fmt.Errorf("hunk %d CRC %#04x does not match %#04x", idx, got, entry.crc16)
 		}
 		// CDFL decodes native little-endian (audio already canonical, data must
-		// be swapped to its true order); the base codecs reconstruct big-endian
+		// be swapped to its true order); the other CD codecs reconstruct big-endian
 		// frames (data already byte-exact, audio must be swapped). Data hunks can
 		// reach either path - codec is by ratio.
 		rd.swapFrames(idx, data, codec != codecCDFL)
@@ -344,7 +356,7 @@ func (rd *Reader) getHunk(idx int) ([]byte, error) {
 func (rd *Reader) decompress(codec uint32, compressed []byte) ([]byte, error) {
 	switch codec {
 	case codecCDZL, codecCDLZ, codecCDFL, codecCDZS:
-		return decompressCD(codec, compressed, rd.framesPerHunk, rd.hunkBytes, rd.zstdDec, &rd.lzmaDec)
+		return rd.decompressCD(codec, compressed)
 	default:
 		return nil, fmt.Errorf("unsupported codec %08x", codec)
 	}

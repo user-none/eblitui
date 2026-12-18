@@ -49,29 +49,6 @@ func TestDecodeLZMAPropertiesParsing(t *testing.T) {
 	}
 }
 
-func TestLzmaDictSize(t *testing.T) {
-	// libchdr uses level=9 with sizeof(size_t)=8 (64-bit):
-	// dictSize = 1 << (8/2 + 24) = 1 << 28 = 268435456
-	// The dict size is constant regardless of hunkBytes.
-	tests := []struct {
-		hunkBytes uint32
-		expected  uint32
-	}{
-		{19584, 1 << 28},
-		{65536, 1 << 28},
-		{1 << 20, 1 << 28},
-		{1 << 25, 1 << 28},
-		{1 << 26, 1 << 28},
-	}
-
-	for _, tt := range tests {
-		got := lzmaDictSize(tt.hunkBytes)
-		if got != tt.expected {
-			t.Errorf("lzmaDictSize(%d): got %d, want %d", tt.hunkBytes, got, tt.expected)
-		}
-	}
-}
-
 func TestResetProbs(t *testing.T) {
 	probs := make([]uint16, 100)
 	probs[7] = 5

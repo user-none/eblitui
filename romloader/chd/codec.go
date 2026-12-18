@@ -6,7 +6,6 @@ package chd
 import (
 	"bytes"
 	"compress/flate"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -21,170 +20,113 @@ const (
 	codecCDZS = 0x63647A73 // "cdzs"
 )
 
-// syncPattern is the CD sector sync field (12 bytes).
-var syncPattern = [12]byte{0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00}
+// cdSync is the 12-byte sync field that starts a data sector
+var cdSync = [12]byte{0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00}
 
-// decompressCD decodes a CD hunk compressed with codec. lzmaDec decodes
-// the base data of a cdlz hunk; a reader passes its own so its tables and
-// window are reused from hunk to hunk.
-func decompressCD(codec uint32, compressed []byte, framesPerHunk int, hunkBytes uint32, zstdDec *zstd.Decoder, lzmaDec *lzmaDecoder) ([]byte, error) {
-	// CDFL uses a different layout: raw FLAC frames followed by
-	// deflate-compressed subcode, with no ECC/length header.
+// decompressCD decodes a hunk of CD frames compressed with one of the CD
+// codecs into a new hunk buffer. The reader's decoders and its sector and
+// subcode scratch buffers are reused from hunk to hunk.
+//
+// A cdzl, cdlz or cdzs hunk is a bit per frame, least significant bit of
+// the first byte first, saying the frame's sector had its sync and P/Q
+// parity left out; the length of the compressed sector data, 2 bytes, or
+// 3 when the hunk is 64 KiB or more; the compressed sector data; and the
+// compressed subcode. A cdfl hunk has neither the flags nor the length,
+// since an audio sector has no sync or parity; its sector data is FLAC
+// frames that end where the subcode begins.
+func (rd *Reader) decompressCD(codec uint32, src []byte) ([]byte, error) {
 	if codec == codecCDFL {
-		return decompressCDFL(compressed, framesPerHunk)
+		return rd.decompressCDFL(src)
+	}
+	n := rd.framesPerHunk
+	flagBytes := (n + 7) / 8
+	sizeBytes := 2
+	if rd.hunkBytes >= 1<<16 {
+		sizeBytes = 3
+	}
+	if len(src) < flagBytes+sizeBytes {
+		return nil, errors.New("CD hunk too short for its frame flags and data length")
+	}
+	flags := src[:flagBytes]
+	dataLen := 0
+	for _, b := range src[flagBytes : flagBytes+sizeBytes] {
+		dataLen = dataLen<<8 | int(b)
+	}
+	rest := src[flagBytes+sizeBytes:]
+	if dataLen > len(rest) {
+		return nil, fmt.Errorf("CD hunk sector data of %d bytes is longer than the %d left", dataLen, len(rest))
 	}
 
-	// Read ECC flags
-	eccFlagBytes := (framesPerHunk + 7) / 8
-	if len(compressed) < eccFlagBytes {
-		return nil, fmt.Errorf("compressed data too short for ECC flags")
-	}
-	eccFlags := compressed[:eccFlagBytes]
-	pos := eccFlagBytes
-
-	// Read compressed base length
-	var baseLen int
-	if hunkBytes < 65536 {
-		if pos+2 > len(compressed) {
-			return nil, fmt.Errorf("compressed data too short for base length")
-		}
-		baseLen = int(binary.BigEndian.Uint16(compressed[pos : pos+2]))
-		pos += 2
-	} else {
-		if pos+3 > len(compressed) {
-			return nil, fmt.Errorf("compressed data too short for base length")
-		}
-		baseLen = int(compressed[pos])<<16 | int(compressed[pos+1])<<8 | int(compressed[pos+2])
-		pos += 3
-	}
-
-	if pos+baseLen > len(compressed) {
-		return nil, fmt.Errorf("compressed base data overflows buffer")
-	}
-	compBase := compressed[pos : pos+baseLen]
-	compSubcode := compressed[pos+baseLen:]
-
-	// Compute expected sizes for decompressors that need them.
-	// Base: worst case all raw frames = framesPerHunk * cdSectorSize
-	baseExpected := framesPerHunk * cdSectorSize
-
-	// Select inner decompressors.
-	type decompFunc func(data []byte, expectedSize int) ([]byte, error)
-	var decompBase, decompSubcode decompFunc
-
-	deflateFunc := func(data []byte, expectedSize int) ([]byte, error) {
-		return decompressDeflate(data, expectedSize)
-	}
-	zstdFunc := func(data []byte, expectedSize int) ([]byte, error) {
-		return decompressZstd(data, zstdDec)
-	}
-
-	switch codec {
-	case codecCDZL:
-		decompBase = deflateFunc
-		decompSubcode = deflateFunc
-	case codecCDLZ:
-		dictSize := lzmaDictSize(hunkBytes)
-		decompBase = func(data []byte, expectedSize int) ([]byte, error) {
-			return decompressLZMA(lzmaDec, data, expectedSize, dictSize)
-		}
-		decompSubcode = deflateFunc
-	case codecCDZS:
-		decompBase = zstdFunc
-		decompSubcode = zstdFunc
-	default:
-		return nil, fmt.Errorf("unknown CD codec %08x", codec)
-	}
-
-	base, err := decompBase(compBase, baseExpected)
+	sectors, err := rd.cdSectors(codec, rest[:dataLen])
 	if err != nil {
-		return nil, fmt.Errorf("decompressing base: %w", err)
+		return nil, fmt.Errorf("decompressing sectors: %w", err)
 	}
-
-	subcode, err := decompSubcode(compSubcode, framesPerHunk*cdSubcodeSize)
+	var sub []byte
+	if codec == codecCDZS {
+		sub, err = decompressZstd(&rd.subBuf, rest[dataLen:], rd.zstdDec, n*cdSubcodeSize)
+	} else {
+		sub, err = rd.inflate.decode(&rd.subBuf, rest[dataLen:], n*cdSubcodeSize)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("decompressing subcode: %w", err)
 	}
-
-	// Reconstruct frames. Base data always contains full 2352-byte
-	// sectors regardless of ECC flag. The ECC flag controls whether
-	// to restore the sync header and regenerate ECC bytes.
-	output := make([]byte, framesPerHunk*cdFrameSize)
-	basePos := 0
-	outPos := 0
-
-	for i := 0; i < framesPerHunk; i++ {
-		if basePos+cdSectorSize > len(base) {
-			return nil, fmt.Errorf("base data underflow at frame %d", i)
-		}
-		copy(output[outPos:], base[basePos:basePos+cdSectorSize])
-
-		byteIdx := i / 8
-		bitIdx := uint(i % 8)
-		eccSet := (eccFlags[byteIdx]>>bitIdx)&1 != 0
-		if eccSet {
-			// Restore sync header, then regenerate the EDC and P/Q parity
-			// the encoder stripped so the sector is byte-faithful.
-			copy(output[outPos:], syncPattern[:])
-			eccGenerate(output[outPos : outPos+cdSectorSize])
-		}
-
-		basePos += cdSectorSize
-		outPos += cdSectorSize
-
-		// Subcode (96 bytes)
-		scOff := i * cdSubcodeSize
-		if scOff+cdSubcodeSize <= len(subcode) {
-			copy(output[outPos:], subcode[scOff:scOff+cdSubcodeSize])
-		}
-		outPos += cdSubcodeSize
-	}
-
-	return output, nil
+	return rd.cdFrames(sectors, sub, flags)
 }
 
-// decompressCDFL handles the CDFL (CD FLAC) codec which stores raw FLAC
-// frames followed by deflate-compressed subcode, without the ECC/length
-// header used by other CD codecs.
-func decompressCDFL(compressed []byte, framesPerHunk int) ([]byte, error) {
-	// Total samples to decode: each sector is 2352 bytes treated as
-	// 16-bit stereo audio = 588 sample pairs per sector.
-	totalSamples := framesPerHunk * cdSectorSize / 4 // 16-bit * 2 channels = 4 bytes per sample pair
+// cdSectors decodes the sector data of a cdzl, cdlz or cdzs hunk
+func (rd *Reader) cdSectors(codec uint32, data []byte) ([]byte, error) {
+	size := rd.framesPerHunk * cdSectorSize
+	switch codec {
+	case codecCDZL:
+		return rd.inflate.decode(&rd.sectorBuf, data, size)
+	case codecCDLZ:
+		return decompressLZMA(&rd.lzmaDec, data, size, rd.hunkBytes)
+	case codecCDZS:
+		return decompressZstd(&rd.sectorBuf, data, rd.zstdDec, size)
+	}
+	return nil, fmt.Errorf("unknown CD codec %08x", codec)
+}
 
-	base, consumed, err := decodeFLAC(compressed, 2, 16, totalSamples)
+// decompressCDFL decodes a cdfl hunk: 16-bit stereo FLAC frames holding
+// every sector of the hunk, then the compressed subcode
+func (rd *Reader) decompressCDFL(src []byte) ([]byte, error) {
+	n := rd.framesPerHunk
+	sectors, used, err := decodeFLAC(src, 2, 16, n*cdSectorSize/4)
 	if err != nil {
-		return nil, fmt.Errorf("decompressing CDFL base: %w", err)
+		return nil, fmt.Errorf("decompressing FLAC sectors: %w", err)
 	}
-
-	// Remaining compressed data is deflate-compressed subcode
-	var subcode []byte
-	if consumed < len(compressed) {
-		subcode, err = decompressDeflate(compressed[consumed:], framesPerHunk*cdSubcodeSize)
+	var sub []byte
+	if used < len(src) {
+		sub, err = rd.inflate.decode(&rd.subBuf, src[used:], n*cdSubcodeSize)
 		if err != nil {
-			return nil, fmt.Errorf("decompressing CDFL subcode: %w", err)
+			return nil, fmt.Errorf("decompressing subcode: %w", err)
 		}
 	}
+	return rd.cdFrames(sectors, sub, nil)
+}
 
-	// Reassemble frames: sector data + subcode per frame
-	output := make([]byte, framesPerHunk*cdFrameSize)
-	basePos := 0
-	outPos := 0
-
-	for i := 0; i < framesPerHunk; i++ {
-		if basePos+cdSectorSize <= len(base) {
-			copy(output[outPos:], base[basePos:basePos+cdSectorSize])
-		}
-		basePos += cdSectorSize
-		outPos += cdSectorSize
-
-		scOff := i * cdSubcodeSize
-		if scOff+cdSubcodeSize <= len(subcode) {
-			copy(output[outPos:], subcode[scOff:scOff+cdSubcodeSize])
-		}
-		outPos += cdSubcodeSize
+// cdFrames builds a hunk's frames, each a 2352-byte sector followed by
+// its 96 bytes of subcode. sectors must hold every sector of the hunk;
+// subcode missing from the end of sub is left zero. A frame whose bit is
+// set in flags gets its sync and its P/Q parity back.
+func (rd *Reader) cdFrames(sectors, sub []byte, flags []byte) ([]byte, error) {
+	n := rd.framesPerHunk
+	if len(sectors) < n*cdSectorSize {
+		return nil, fmt.Errorf("sector data is %d bytes, short of the %d the hunk holds", len(sectors), n*cdSectorSize)
 	}
-
-	return output, nil
+	out := make([]byte, n*cdFrameSize)
+	for i := range n {
+		sector := out[i*cdFrameSize : i*cdFrameSize+cdSectorSize]
+		copy(sector, sectors[i*cdSectorSize:])
+		if flags != nil && flags[i/8]>>(i%8)&1 != 0 {
+			copy(sector, cdSync[:])
+			rebuildParity(sector)
+		}
+		if s := i * cdSubcodeSize; s < len(sub) {
+			copy(out[i*cdFrameSize+cdSectorSize:(i+1)*cdFrameSize], sub[s:])
+		}
+	}
+	return out, nil
 }
 
 // frameTrackControl returns the control byte of the track containing the
@@ -231,50 +173,76 @@ func (rd *Reader) swapFrames(idx int, hunk []byte, audio bool) {
 // than the frames it belongs to can hold.
 var errDecompressedTooLarge = errors.New("decompressed data larger than the hunk holds")
 
-// decompressDeflate inflates data, failing with errDecompressedTooLarge if it
-// holds more than limit bytes. A hunk stream's size is known from its frame
-// count, and deflate can expand about 1000 times, so an unbounded read would
-// let a small stream allocate far more than any hunk needs.
-func decompressDeflate(data []byte, limit int) ([]byte, error) {
-	fr := flate.NewReader(bytes.NewReader(data))
-	defer fr.Close()
-	out, err := io.ReadAll(io.LimitReader(fr, int64(limit)+1))
-	if err != nil {
+// deflateDecoder inflates raw deflate streams with one decompressor, reset
+// for each stream rather than made anew. The zero value is ready to use.
+type deflateDecoder struct {
+	src bytes.Reader
+	fr  io.ReadCloser
+}
+
+// decode inflates data into the scratch buffer *dst, growing it when it is
+// too small, and returns the output, which is valid until *dst is used
+// again. It fails with errDecompressedTooLarge if data holds more than limit
+// bytes. A hunk stream's size is known from its frame count, and deflate can
+// expand about 1000 times, so an unbounded read would let a small stream
+// allocate far more than any hunk needs.
+func (d *deflateDecoder) decode(dst *[]byte, data []byte, limit int) ([]byte, error) {
+	d.src.Reset(data)
+	if d.fr == nil {
+		d.fr = flate.NewReader(&d.src)
+	} else if err := d.fr.(flate.Resetter).Reset(&d.src, nil); err != nil {
 		return nil, err
 	}
-	if len(out) > limit {
+	if cap(*dst) < limit+1 {
+		*dst = make([]byte, limit+1)
+	}
+	// One byte past limit is read, so a longer stream is caught without
+	// decoding more of it
+	buf := (*dst)[:limit+1]
+	n := 0
+	for n < len(buf) {
+		k, err := d.fr.Read(buf[n:])
+		n += k
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if n > limit {
 		return nil, errDecompressedTooLarge
 	}
-	return out, nil
+	return buf[:n], nil
 }
 
 // decompressLZMA decodes CHD LZMA base data (properties 0x5D) with d. The
 // result may be d's window, valid until d decodes again; the caller copies
 // it into the hunk's frames before then.
-func decompressLZMA(d *lzmaDecoder, data []byte, expectedSize int, dictSize uint32) ([]byte, error) {
+//
+// The stream is raw LZMA with no header, so it does not carry its
+// dictionary size. Each hunk is a stream of its own, so no match reaches
+// back past the start of the hunk, and a dictionary of hunkBytes, the most
+// a hunk holds, decodes every valid stream.
+func decompressLZMA(d *lzmaDecoder, data []byte, expectedSize int, hunkBytes uint32) ([]byte, error) {
 	if d == nil {
 		d = new(lzmaDecoder)
 	}
-	return d.decodeAll(data, expectedSize, 0x5D, dictSize)
+	return d.decodeAll(data, expectedSize, 0x5D, hunkBytes)
 }
 
-// lzmaDictSize computes the LZMA dictionary size for CHD.
-// This mirrors libchdr's lzma_compute_aligned_dictionary_size with level=9.
-func lzmaDictSize(hunkBytes uint32) uint32 {
-	// Level 9 on 64-bit: dictSize = 1 << (sizeof(size_t)/2 + 24) = 1 << 28
-	dictSize := uint32(1 << 28)
-
-	// Alignment step from LzmaEnc_WriteProperties
-	if dictSize >= (1 << 21) {
-		kDictMask := uint32((1 << 20) - 1)
-		aligned := (dictSize + kDictMask) &^ kDictMask
-		if aligned < dictSize {
-			return aligned
-		}
+// decompressZstd decodes data with dec into the scratch buffer *dst, growing
+// it when it is too small, and returns the output, which is valid until *dst
+// is used again. It fails with errDecompressedTooLarge if the output is
+// longer than limit.
+func decompressZstd(dst *[]byte, data []byte, dec *zstd.Decoder, limit int) ([]byte, error) {
+	out, err := dec.DecodeAll(data, (*dst)[:0])
+	if err != nil {
+		return nil, err
 	}
-	return dictSize
-}
-
-func decompressZstd(data []byte, dec *zstd.Decoder) ([]byte, error) {
-	return dec.DecodeAll(data, nil)
+	*dst = out
+	if len(out) > limit {
+		return nil, errDecompressedTooLarge
+	}
+	return out, nil
 }
