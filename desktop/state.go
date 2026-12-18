@@ -25,6 +25,8 @@ const (
 	StateFilePicker
 	// StateLoading shows a game being started, before it plays
 	StateLoading
+	// StateUpgrade shows the version 3 to 4 library upgrade at startup
+	StateUpgrade
 )
 
 // String returns the string representation of the state
@@ -48,6 +50,8 @@ func (s AppState) String() string {
 		return "FilePicker"
 	case StateLoading:
 		return "Loading"
+	case StateUpgrade:
+		return "Upgrade"
 	default:
 		return "Unknown"
 	}

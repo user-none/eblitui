@@ -5,6 +5,7 @@ package rumble
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -24,6 +25,7 @@ var keywords = map[string]bool{
 	"offset": true, "key": true, "field": true, "at": true, "least": true,
 	"most": true, "signed": true, "abs": true, "dampen": true,
 	"amplify": true, "bcd": true, "held": true, "frames": true,
+	"variant": true, "only": true,
 }
 
 // metaTerminator closes the metadata block. The block and its values
@@ -35,7 +37,7 @@ const metaTerminator = "---"
 // stay out of keywords and remain legal watch, const, def, and event
 // names.
 var metaKeys = map[string]bool{
-	"game": true, "gameid": true, "system": true, "revision": true,
+	"game": true, "system": true, "revision": true,
 }
 
 // metaKey returns the metadata key a statement declares. A metadata
@@ -147,8 +149,6 @@ func parseMetadata(stmts []statement) (Metadata, error) {
 		switch key {
 		case "game":
 			md.Game = val
-		case "gameid":
-			md.GameID = val
 		case "system":
 			md.System = val
 		case "revision":
@@ -185,10 +185,23 @@ func checkOutsideMeta(st statement, first string) error {
 	return nil
 }
 
-// parseSource parses a rumble file into its structured form. It performs
-// no validation beyond syntax. Name resolution and range checks are the
-// validator's responsibility.
-func parseSource(src []byte) (*Ruleset, error) {
+// constVal is a const's value for the variant being parsed. neg records
+// a negative literal, which the watch integer positions reject.
+type constVal struct {
+	val uint32
+	neg bool
+}
+
+// parseSource parses a rumble file into its structured form for one
+// variant: variant names it, and "" selects the first declared variant
+// (or none when the file declares none). Statements whose only clause
+// leaves the variant out are skipped, and per-variant consts take the
+// variant's value. It performs no validation beyond syntax and variant
+// references. Name resolution and range checks are the validator's
+// responsibility. On an error after the metadata block the ruleset parsed
+// so far is returned with it, so the caller can tell which variants the
+// file declares.
+func parseSource(src []byte, variant string) (*Ruleset, error) {
 	stmts := splitStatements(src)
 
 	// Without a terminator the file has no block, and the loop below
@@ -210,55 +223,89 @@ func parseSource(src []byte) (*Ruleset, error) {
 	// consts resolves const names to their values as operands are
 	// parsed. It is built in statement order, so a const must be
 	// declared before use.
-	consts := map[string]uint32{}
+	consts := map[string]constVal{}
+	declared := map[string]bool{}
+	inBody := false
 	for _, st := range body {
 		if st.cont {
-			return nil, fmt.Errorf("line %d: continuation line without a statement", st.line)
+			return rs, fmt.Errorf("line %d: continuation line without a statement", st.line)
 		}
 		fields := strings.Fields(st.segs[0].text)
 		if err := checkOutsideMeta(st, fields[0]); err != nil {
-			return nil, err
+			return rs, err
 		}
+		if fields[0] == "variant" {
+			if inBody {
+				return rs, fmt.Errorf("line %d: variant statements come before every other statement", st.line)
+			}
+			v, err := parseVariantStatement(st)
+			if err != nil {
+				return rs, err
+			}
+			if declared[v.Name] {
+				return rs, fmt.Errorf("line %d: duplicate variant %q", st.line, v.Name)
+			}
+			declared[v.Name] = true
+			if variant == "" && len(rs.Variants) == 0 {
+				variant = v.Name
+			}
+			rs.Variants = append(rs.Variants, v)
+			continue
+		}
+		inBody = true
 
 		toks, err := lexStatement(st)
 		if err != nil {
-			return nil, err
+			return rs, err
+		}
+		toks, only, err := splitOnly(toks, declared)
+		if err != nil {
+			return rs, err
+		}
+		if only != nil && !slices.Contains(only, variant) {
+			continue
 		}
 		p := &parser{toks: toks, lastLine: st.line, consts: consts}
 		switch fields[0] {
 		case "watch":
 			v, err := p.parseWatch()
 			if err != nil {
-				return nil, err
+				return rs, err
 			}
 			rs.Watches = append(rs.Watches, v)
 		case "const":
-			c, err := p.parseConst()
-			if err != nil {
-				return nil, err
+			applies := only
+			if applies == nil {
+				for _, v := range rs.Variants {
+					applies = append(applies, v.Name)
+				}
 			}
-			consts[c.Name] = c.Value
+			c, neg, err := p.parseConst(variant, applies, declared)
+			if err != nil {
+				return rs, err
+			}
+			consts[c.Name] = constVal{val: c.Value, neg: neg}
 			rs.Consts = append(rs.Consts, c)
 		case "def":
 			d, err := p.parseDef()
 			if err != nil {
-				return nil, err
+				return rs, err
 			}
 			rs.Defs = append(rs.Defs, d)
 		case "event":
 			ev, err := p.parseEvent()
 			if err != nil {
-				return nil, err
+				return rs, err
 			}
 			rs.Events = append(rs.Events, ev)
 		case "on":
 			r, err := p.parseRule()
 			if err != nil {
-				return nil, err
+				return rs, err
 			}
 			rs.Rules = append(rs.Rules, r)
 		default:
-			return nil, fmt.Errorf("line %d: unknown statement %q, which a newer engine version may define", st.line, fields[0])
+			return rs, fmt.Errorf("line %d: unknown statement %q, which a newer engine version may define", st.line, fields[0])
 		}
 	}
 	return rs, nil
@@ -273,7 +320,7 @@ type parser struct {
 	pos      int
 	lastLine int
 	depth    int
-	consts   map[string]uint32
+	consts   map[string]constVal
 }
 
 func (p *parser) atEnd() bool {
@@ -405,14 +452,32 @@ func (p *parser) takeOperand(what string) (uint32, int, error) {
 	case t.kind == tokInt:
 		return foldInt32(t, what)
 	case t.kind == tokIdent && !keywords[t.text]:
-		v, ok := p.consts[t.text]
+		c, ok := p.consts[t.text]
 		if !ok {
 			return 0, 0, fmt.Errorf("line %d: unknown constant %q", t.line, t.text)
 		}
-		return v, t.line, nil
+		return c.val, t.line, nil
 	default:
 		return 0, 0, fmt.Errorf("line %d: expected %s, found %q", t.line, what, t.text)
 	}
+}
+
+// takeWatchInt takes a watch address or layout integer: a non-negative
+// literal, or a const name whose value is not negative.
+func (p *parser) takeWatchInt(what string) (uint32, int, error) {
+	t := p.peek()
+	if t == nil || t.kind != tokIdent || keywords[t.text] {
+		return p.takeUint32(what)
+	}
+	p.pos++
+	c, ok := p.consts[t.text]
+	if !ok {
+		return 0, 0, fmt.Errorf("line %d: unknown constant %q", t.line, t.text)
+	}
+	if c.neg {
+		return 0, 0, fmt.Errorf("line %d: %s const %q is negative", t.line, what, t.text)
+	}
+	return c.val, t.line, nil
 }
 
 // nextIsNegInt reports whether the next token is an integer literal
@@ -514,7 +579,7 @@ func (p *parser) parseWatch() (Watch, error) {
 	}
 
 	v.Pointer = p.acceptIdent("ptr")
-	addr, _, err := p.takeUint32("address")
+	addr, _, err := p.takeWatchInt("address")
 	if err != nil {
 		return Watch{}, err
 	}
@@ -522,21 +587,21 @@ func (p *parser) parseWatch() (Watch, error) {
 
 	if v.Pointer {
 		if p.acceptIdent("offset") {
-			o, _, err := p.takeUint32("offset")
+			o, _, err := p.takeWatchInt("offset")
 			if err != nil {
 				return Watch{}, err
 			}
 			v.Offset = o
 		}
 	} else if p.acceptIdent("stride") {
-		s, _, err := p.takeUint32("stride")
+		s, _, err := p.takeWatchInt("stride")
 		if err != nil {
 			return Watch{}, err
 		}
 		if !p.acceptIdent("count") {
 			return Watch{}, fmt.Errorf("line %d: expected \"count\" after stride", p.errLine())
 		}
-		c, line, err := p.takeUint32("count")
+		c, line, err := p.takeWatchInt("count")
 		if err != nil {
 			return Watch{}, err
 		}
@@ -582,7 +647,7 @@ func (p *parser) parseWatch() (Watch, error) {
 // parseKeyed parses the key/field tail of a keyed slot watch, after
 // the "key" keyword is consumed.
 func (p *parser) parseKeyed(v *Watch) error {
-	ko, _, err := p.takeUint32("key offset")
+	ko, _, err := p.takeWatchInt("key offset")
 	if err != nil {
 		return err
 	}
@@ -593,7 +658,7 @@ func (p *parser) parseKeyed(v *Watch) error {
 	if !p.acceptIdent("field") {
 		return fmt.Errorf("line %d: expected \"field\" after the key value", p.errLine())
 	}
-	fo, _, err := p.takeUint32("field offset")
+	fo, _, err := p.takeWatchInt("field offset")
 	if err != nil {
 		return err
 	}
@@ -604,7 +669,7 @@ func (p *parser) parseKeyed(v *Watch) error {
 	if p.acceptIdent("ptr") {
 		v.FieldPtr = true
 		if p.acceptIdent("offset") {
-			o, _, err := p.takeUint32("offset")
+			o, _, err := p.takeWatchInt("offset")
 			if err != nil {
 				return err
 			}
@@ -614,23 +679,62 @@ func (p *parser) parseKeyed(v *Watch) error {
 	return nil
 }
 
-func (p *parser) parseConst() (Const, error) {
+// parseConst parses a const with one value, or with a value per
+// variant: "<variant> <value>" pairs naming exactly the variants in
+// applies (every declared variant, or those of the const's only clause).
+// The value returned is variant's, and neg reports a negative literal.
+func (p *parser) parseConst(variant string, applies []string, declared map[string]bool) (c Const, neg bool, err error) {
 	kw, err := p.take("const")
 	if err != nil {
-		return Const{}, err
+		return Const{}, false, err
 	}
 	name, err := p.expect(tokIdent, "const name")
 	if err != nil {
-		return Const{}, err
+		return Const{}, false, err
 	}
-	v, _, err := p.takeInt32("const value")
-	if err != nil {
-		return Const{}, err
+	c = Const{Name: name.text, Line: kw.line}
+	if t := p.peek(); t == nil || t.kind != tokIdent {
+		neg = p.nextIsNegInt()
+		c.Value, _, err = p.takeInt32("const value")
+		if err != nil {
+			return Const{}, false, err
+		}
+		if t := p.peek(); t != nil {
+			return Const{}, false, fmt.Errorf("line %d: unexpected %q in const", t.line, t.text)
+		}
+		return c, neg, nil
 	}
-	if t := p.peek(); t != nil {
-		return Const{}, fmt.Errorf("line %d: unexpected %q in const", t.line, t.text)
+	seen := map[string]bool{}
+	for !p.atEnd() {
+		vt, err := p.expect(tokIdent, "variant name")
+		if err != nil {
+			return Const{}, false, err
+		}
+		if !declared[vt.text] {
+			return Const{}, false, fmt.Errorf("line %d: const %q names unknown variant %q", vt.line, c.Name, vt.text)
+		}
+		if !slices.Contains(applies, vt.text) {
+			return Const{}, false, fmt.Errorf("line %d: const %q gives a value for variant %q, which its only clause leaves out", vt.line, c.Name, vt.text)
+		}
+		if seen[vt.text] {
+			return Const{}, false, fmt.Errorf("line %d: const %q gives variant %q twice", vt.line, c.Name, vt.text)
+		}
+		seen[vt.text] = true
+		n := p.nextIsNegInt()
+		v, _, err := p.takeInt32("const value")
+		if err != nil {
+			return Const{}, false, err
+		}
+		if vt.text == variant {
+			c.Value, neg = v, n
+		}
 	}
-	return Const{Name: name.text, Value: v, Line: kw.line}, nil
+	for _, a := range applies {
+		if !seen[a] {
+			return Const{}, false, fmt.Errorf("line %d: const %q has no value for variant %q", kw.line, c.Name, a)
+		}
+	}
+	return c, neg, nil
 }
 
 func (p *parser) parseDef() (Def, error) {

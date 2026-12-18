@@ -608,13 +608,16 @@ func (s *DetailScreen) frontSize() (width, height int) {
 	return s.artSize[0], s.artSize[1]
 }
 
-// hasResumeState checks if a resume state exists for the current game
+// hasResumeState checks if a resume state exists for the current game's
+// selected file: saves are kept for each dump
+// (storage.GameEntry.SaveLocation), so a resume state of another file is
+// not offered for the selected one
 func (s *DetailScreen) hasResumeState() bool {
-	saveDir, err := storage.GetGameSaveDir(s.game.GameID)
+	loc, err := s.game.SelectedSaveLocation()
 	if err != nil {
 		return false
 	}
-	resumePath := filepath.Join(saveDir, "resume.state")
+	resumePath := filepath.Join(loc.Dir, "resume.state")
 	_, err = os.Stat(resumePath)
 	return err == nil
 }

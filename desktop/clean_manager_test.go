@@ -37,7 +37,7 @@ func TestCleanMessage(t *testing.T) {
 		err  error
 		want string
 	}{
-		{0, nil, "No missing games"},
+		{0, nil, "Nothing to clean"},
 		{1, nil, "Cleaned 1 game"},
 		{2, nil, "Cleaned 2 games"},
 		{0, errors.New("disk full"), "Failed to clean library"},
@@ -118,7 +118,7 @@ func TestCleanManagerRemovesMissing(t *testing.T) {
 	lib := storage.DefaultLibrary()
 	lib.AddGame(storage.GameEntry{GameID: "present", Carts: []storage.GameCart{{File: touchROM(t, roms, "a.sms")}}})
 	lib.AddGame(storage.GameEntry{GameID: "lost", Carts: []storage.GameCart{{File: filepath.Join(roms, "gone.sms")}}, PlayTimeSeconds: 40})
-	cm := NewCleanManager(lib, screens.NewScanProgressScreen(), nil, nil)
+	cm := NewCleanManager(lib, screens.NewScanProgressScreen(), storage.Grouping{}, nil, nil)
 
 	if msg := runClean(t, cm, false); msg != "Cleaned 1 game" {
 		t.Errorf("message = %q, want Cleaned 1 game", msg)
@@ -135,72 +135,40 @@ func TestCleanManagerRemovesMissing(t *testing.T) {
 	}
 }
 
+// TestCleanManagerRemovesMisgrouped tests that Clean Library removes a
+// file from the entry it no longer belongs in when the grouping put it in
+// another entry too, deleting the emptied entry
+func TestCleanManagerRemovesMisgrouped(t *testing.T) {
+	useTempDataDir(t)
+	roms := t.TempDir()
+	beta := touchROM(t, roms, "beta.md")
+	lib := storage.DefaultLibrary()
+	lib.AddGame(storage.GameEntry{GameID: "RETAIL", Carts: []storage.GameCart{
+		{File: touchROM(t, roms, "game.md"), ID: "RETAIL"}, {File: beta, ID: "BETA"}}})
+	lib.AddGame(storage.GameEntry{GameID: "BETA", PlayTimeSeconds: 8, Carts: []storage.GameCart{{File: beta, ID: "BETA"}}})
+	grouping := storage.Grouping{Targets: map[string]string{"BETA": "RETAIL"}, Types: map[string]string{"BETA": "Beta"}}
+
+	if msg := runClean(t, NewCleanManager(lib, screens.NewScanProgressScreen(), grouping, nil, nil), false); msg != "Cleaned 1 game" {
+		t.Errorf("message = %q, want Cleaned 1 game", msg)
+	}
+	if lib.HasGame("BETA") {
+		t.Error("BETA entry kept after its file was grouped into RETAIL")
+	}
+	if r, _ := lib.Game("RETAIL"); len(r.Carts) != 2 || r.PlayTimeSeconds != 8 {
+		t.Errorf("RETAIL = %+v, want both files and BETA's play time", r)
+	}
+}
+
 func TestCleanManagerCancelChangesNothing(t *testing.T) {
 	useTempDataDir(t)
 	lib := storage.DefaultLibrary()
 	lib.AddGame(storage.GameEntry{GameID: "lost", Carts: []storage.GameCart{{File: filepath.Join(t.TempDir(), "gone.sms")}}})
-	cm := NewCleanManager(lib, screens.NewScanProgressScreen(), nil, nil)
+	cm := NewCleanManager(lib, screens.NewScanProgressScreen(), storage.Grouping{}, nil, nil)
 
 	if msg := runClean(t, cm, true); msg != "" {
 		t.Errorf("message = %q, want none", msg)
 	}
 	if !lib.HasGame("lost") {
 		t.Error("cancelled clean removed a game")
-	}
-}
-
-// artworkLibrary returns a library with one present game, T-1, whose
-// artwork directory holds the given files
-func artworkLibrary(t *testing.T, names ...string) (*storage.Library, string) {
-	t.Helper()
-	lib := storage.DefaultLibrary()
-	lib.AddGame(storage.GameEntry{GameID: "T-1", Carts: []storage.GameCart{{File: touchROM(t, t.TempDir(), "a.cue")}}})
-	dir, err := storage.GetGameArtworkDir("T-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range names {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return lib, dir
-}
-
-func TestCleanManagerRemovesSupersededBoxArt(t *testing.T) {
-	useTempDataDir(t)
-	lib, dir := artworkLibrary(t, "boxart.webp", "boxart.png", "boxback.webp")
-	runClean(t, NewCleanManager(lib, screens.NewScanProgressScreen(), nil, nil), false)
-
-	if _, err := os.Stat(filepath.Join(dir, "boxart.png")); !os.IsNotExist(err) {
-		t.Error("boxart.png kept although boxart.webp is present")
-	}
-	for _, name := range []string{"boxart.webp", "boxback.webp"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-			t.Errorf("%s removed: %v", name, err)
-		}
-	}
-}
-
-func TestCleanManagerKeepsOnlyBoxArt(t *testing.T) {
-	useTempDataDir(t)
-	lib, dir := artworkLibrary(t, "boxart.png")
-	runClean(t, NewCleanManager(lib, screens.NewScanProgressScreen(), nil, nil), false)
-
-	if _, err := os.Stat(filepath.Join(dir, "boxart.png")); err != nil {
-		t.Errorf("boxart.png removed without a boxart.webp: %v", err)
-	}
-}
-
-func TestCleanManagerCancelKeepsBoxArt(t *testing.T) {
-	useTempDataDir(t)
-	lib, dir := artworkLibrary(t, "boxart.webp", "boxart.png")
-	runClean(t, NewCleanManager(lib, screens.NewScanProgressScreen(), nil, nil), true)
-
-	if _, err := os.Stat(filepath.Join(dir, "boxart.png")); err != nil {
-		t.Errorf("cancelled clean removed boxart.png: %v", err)
 	}
 }

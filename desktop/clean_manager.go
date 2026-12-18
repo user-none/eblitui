@@ -4,39 +4,39 @@
 package desktop
 
 import (
-	"errors"
 	"log"
-	"os"
 	"sync/atomic"
 
-	"github.com/user-none/eblitui/desktop/artwork"
 	"github.com/user-none/eblitui/desktop/screens"
 	"github.com/user-none/eblitui/desktop/storage"
 )
 
 // CleanManager runs Clean Library. The game files are checked in the
 // background while the progress screen shows how far the check is, then
-// the missing discs and games are removed on the UI thread together with
-// the library games' superseded boxart.png files. Clean Library works on
-// local files only. A cancelled clean changes nothing.
+// the missing discs and games are removed on the UI thread. Clean Library
+// works on local files only. A cancelled clean changes nothing.
 type CleanManager struct {
 	// Active clean, nil when none is running
 	active *cleanRun
 
 	// External dependencies (not owned by CleanManager)
-	library *storage.Library
-	screen  *screens.ScanProgressScreen
+	library  *storage.Library
+	screen   *screens.ScanProgressScreen
+	grouping storage.Grouping // the core's grouping of game IDs
 
 	// Callbacks to App
 	onProgress func() // Called when progress updates (triggers UI rebuild)
 	onComplete func(msg string)
 }
 
-// NewCleanManager creates a new clean manager
-func NewCleanManager(library *storage.Library, screen *screens.ScanProgressScreen, onProgress func(), onComplete func(msg string)) *CleanManager {
+// NewCleanManager creates a new clean manager. grouping is the core's
+// grouping of game IDs, used to remove files listed in an entry they no
+// longer belong in.
+func NewCleanManager(library *storage.Library, screen *screens.ScanProgressScreen, grouping storage.Grouping, onProgress func(), onComplete func(msg string)) *CleanManager {
 	return &CleanManager{
 		library:    library,
 		screen:     screen,
+		grouping:   grouping,
 		onProgress: onProgress,
 		onComplete: onComplete,
 	}
@@ -77,28 +77,22 @@ func (cm *CleanManager) Update() {
 	}
 }
 
-// handleComplete removes the missing files and the superseded box art the
-// check found, or nothing when it was cancelled (res is nil)
+// handleComplete removes the missing files the check found, then the files listed in an entry they no longer belong in
+// by the grouping, or nothing when it was cancelled (res is nil). Missing
+// files go first: their removal is keyed by the entries the check saw.
 func (cm *CleanManager) handleComplete(res *cleanResult) {
 	cm.active = nil
 
 	var msg string
 	if res != nil {
-		msg = cleanMessage(cm.library.RemoveMissing(res.files))
-		removeArtwork(res.supersededArt)
+		n, err := cm.library.RemoveMissing(res.files)
+		if err == nil {
+			n += cm.library.RemoveMisgrouped(cm.grouping)
+		}
+		msg = cleanMessage(n, err)
 	}
 	if cm.onComplete != nil {
 		cm.onComplete(msg)
-	}
-}
-
-// removeArtwork deletes superseded box art files, logging any that cannot
-// be removed
-func removeArtwork(paths []string) {
-	for _, p := range paths {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Printf("Failed to remove superseded box art %s: %v", p, err)
-		}
 	}
 }
 
@@ -110,7 +104,7 @@ func cleanMessage(n int, err error) string {
 		log.Printf("Failed to clean library: %v", err)
 		return "Failed to clean library"
 	case n == 0:
-		return "No missing games"
+		return "Nothing to clean"
 	default:
 		return "Cleaned " + gameCount(n)
 	}
@@ -124,8 +118,7 @@ type cleanProgress struct {
 
 // cleanResult is what a finished, uncancelled check found
 type cleanResult struct {
-	files         map[string]storage.FileStatus // games with a missing file
-	supersededArt []string                      // boxart.png files to remove
+	files map[string]storage.FileStatus // games with a missing file
 }
 
 // cleanRun is one background check of the library's files
@@ -147,12 +140,10 @@ func (r *cleanRun) Cancel() {
 	r.cancelled.Store(true)
 }
 
-// check stats every game's files and finds each game's boxart.png that a
-// boxart.webp supersedes (see artwork.SupersededBoxArt), and sends both on
-// done, or nil when cancelled
+// check stats every game's files and sends the games with a missing file
+// on done, or nil when cancelled
 func (r *cleanRun) check(games map[string]storage.GameEntry) {
 	files := make(map[string]storage.FileStatus)
-	var superseded []string
 	checked := 0
 	for key, game := range games {
 		if r.cancelled.Load() {
@@ -161,11 +152,6 @@ func (r *cleanRun) check(games map[string]storage.GameEntry) {
 		}
 		if status := game.CheckFiles(); status.HasMissing() {
 			files[key] = status
-		}
-		if dir, err := storage.GetGameArtworkDir(game.GameID); err == nil {
-			if p, ok := artwork.SupersededBoxArt(dir); ok {
-				superseded = append(superseded, p)
-			}
 		}
 		checked++
 
@@ -179,5 +165,5 @@ func (r *cleanRun) check(games map[string]storage.GameEntry) {
 		r.done <- nil
 		return
 	}
-	r.done <- &cleanResult{files: files, supersededArt: superseded}
+	r.done <- &cleanResult{files: files}
 }

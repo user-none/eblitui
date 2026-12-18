@@ -4,6 +4,7 @@
 package desktop
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -28,6 +29,7 @@ import (
 	"github.com/user-none/eblitui/desktop/storage"
 	"github.com/user-none/eblitui/desktop/style"
 	"github.com/user-none/eblitui/desktop/types"
+	"github.com/user-none/eblitui/desktop/upgrade"
 	"github.com/user-none/eblitui/desktop/widgets"
 	"github.com/user-none/eblitui/romloader"
 	rcheevos "github.com/user-none/go-rcheevos"
@@ -66,6 +68,10 @@ type App struct {
 	errorScreen    *screens.ErrorScreen
 	filePicker     *screens.FilePickerScreen
 	loadingScreen  *screens.LoadingScreen
+	upgradeScreen  *screens.UpgradeScreen
+
+	// The running library upgrade, nil when none is running
+	upgrader *upgrade.Upgrader
 
 	// State to return to when the file picker closes
 	pickerReturnState AppState
@@ -356,11 +362,17 @@ func (a *App) newAchievementManager() {
 	a.achievementManager = achievements.NewManager(a.notification, a.config, a.emu.Name, a.emu.Version, uint32(a.emu.RetroAchievementsConsoleID), a.systemInfo.BigEndianMemory, audioSampleRate)
 }
 
-// loadLibrary loads and validates library.json. On failure it shows the
-// error screen and returns false.
+// loadLibrary loads and validates library.json. A version 3 library
+// starts the library upgrade instead (the metadata is loaded first), which
+// loads the library again when it is done. On failure it shows the error
+// screen and returns false.
 func (a *App) loadLibrary() bool {
 	libraryPath, _ := storage.GetLibraryPath()
 	library, err := storage.LoadLibrary()
+	if errors.Is(err, storage.ErrNeedsUpgrade) {
+		a.startUpgrade()
+		return false
+	}
 	if err != nil {
 		a.showStartupError("library.json", libraryPath, nil)
 		return false
@@ -385,16 +397,7 @@ func (a *App) showStartupError(file, path string, details []string) {
 		a.configLoadFailed = true // Don't overwrite the file on exit
 	}
 
-	if a.errorScreen == nil {
-		if a.achievementManager == nil {
-			a.newAchievementManager()
-		}
-		if a.library == nil {
-			a.library = storage.DefaultLibrary()
-		}
-		a.preloadConfiguredShaders()
-		a.initScreens()
-	}
+	a.initStartupScreens()
 
 	switch {
 	case details == nil:
@@ -405,6 +408,24 @@ func (a *App) showStartupError(file, path string, details []string) {
 		a.errorScreen.SetValidationError(file, path, details, a.handleLibraryResetAndContinue)
 	}
 	a.rebuildCurrentScreen()
+}
+
+// initStartupScreens builds the screens before startup finishes, so the
+// error and upgrade screens can show. A library that is not loaded is
+// replaced by an empty one that is never written. It does nothing once the
+// screens are built.
+func (a *App) initStartupScreens() {
+	if a.errorScreen != nil {
+		return
+	}
+	if a.achievementManager == nil {
+		a.newAchievementManager()
+	}
+	if a.library == nil {
+		a.library = storage.DefaultLibrary()
+	}
+	a.preloadConfiguredShaders()
+	a.initScreens()
 }
 
 // finishStartup completes startup once config and library are loaded and
@@ -432,6 +453,7 @@ func (a *App) finishStartup() {
 		},
 		func() { a.Exit() }, // onExitApp
 	)
+	a.gameplay.gameMetadata = a.metadata.Game
 
 	a.startAchievementAutoLogin()
 	a.preloadConfiguredShaders()
@@ -508,10 +530,10 @@ func (a *App) newScanManager() *ScanManager {
 		a.library,
 		a.scanScreen,
 		contentExtensions(a.systemInfo),
-		a.emu.RetroAchievementsConsoleID,
 		a.systemInfo.Disc,
 		discIdentifier(a.factory),
 		cartridgeIdentifier(a.factory),
+		a.metadata.Grouping(),
 		a.scanSources,
 		nil, // onProgress: the scan screen updates its widgets in place
 		func(msg string) { // onComplete
@@ -531,6 +553,7 @@ func (a *App) newCleanManager() *CleanManager {
 	return NewCleanManager(
 		a.library,
 		a.scanScreen,
+		a.metadata.Grouping(),
 		nil, // onProgress: the scan screen updates its widgets in place
 		func(msg string) { // onComplete
 			a.state = StateSettings
@@ -641,6 +664,8 @@ func (a *App) rebuildCurrentScreen() {
 		container = a.filePicker.Build()
 	case StateLoading:
 		container = a.loadingScreen.Build()
+	case StateUpgrade:
+		container = a.upgradeScreen.Build()
 	default:
 		// For StatePlaying, no UI container needed
 		return
@@ -753,6 +778,10 @@ func (a *App) Update() error {
 			a.gameplay.Exit(true)
 		}
 
+		// Closing the window cancels a running upgrade; library.json is
+		// still version 3, so the next launch runs it again
+		a.stopUpgrade()
+
 		a.libraryScreen.HaltArtworkLoader()
 		a.screenshotManager.Close()
 		return ebiten.Termination
@@ -827,6 +856,11 @@ func (a *App) Update() error {
 		a.processUIInput()
 		a.ui.Update()
 		a.cleanManager.Update()
+		return nil
+	case StateUpgrade:
+		a.processUIInput()
+		a.ui.Update()
+		a.updateUpgrade()
 		return nil
 	case StateSettings:
 		// Skip UI navigation during input capture mode
@@ -1158,6 +1192,9 @@ func (a *App) handleGamepadBack() {
 		// Cancel the scan or clean, as the Cancel button does; settings
 		// show once it has stopped
 		a.scanScreen.Cancel()
+	case StateUpgrade:
+		// Cancel the upgrade, as the Cancel button does
+		a.upgradeScreen.Cancel()
 	case StateFilePicker:
 		a.filePicker.Cancel()
 	}
@@ -1487,6 +1524,10 @@ func (a *App) finishLoading(running bool) {
 
 // Exit closes the application
 func (a *App) Exit() {
+	// A running library upgrade is stopped first; library.json is still
+	// version 3, so the next launch runs it again
+	a.stopUpgrade()
+
 	// Save window state before exiting
 	a.windowX, a.windowY = ebiten.WindowPosition()
 	a.lastFullscreenState = ebiten.IsFullscreen()

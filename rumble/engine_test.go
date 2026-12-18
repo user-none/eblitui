@@ -53,7 +53,7 @@ func eq(name string, n uint32) Expr {
 }
 
 func TestEngineMetadata(t *testing.T) {
-	src := "game: Sky Runner\ngameid: T-99901G\nsystem: saturn\nrevision: 4\n---\n" +
+	src := "game: Sky Runner\nsystem: saturn\nrevision: 4\n---\n" +
 		"watch health byte 0x10\n" +
 		"on health decreased: pulse 1.0 100ms\n"
 	rs, err := Parse([]byte(src))
@@ -61,7 +61,7 @@ func TestEngineMetadata(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	en := buildEngine(t, *rs, 1)
-	want := Metadata{Game: "Sky Runner", GameID: "T-99901G", System: "saturn", Revision: 4}
+	want := Metadata{Game: "Sky Runner", System: "saturn", Revision: 4}
 	if got := en.Metadata(); got != want {
 		t.Fatalf("metadata = %+v, want %+v", got, want)
 	}

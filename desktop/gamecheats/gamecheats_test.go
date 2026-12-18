@@ -12,23 +12,31 @@ import (
 	"github.com/user-none/eblitui/desktop/storage"
 )
 
-// fakeProvider serves cheats for the serials in its map.
+// fakeProvider serves cheats for the game keys in its map.
 type fakeProvider map[string]content.GameCheats
 
-func (f fakeProvider) GameCheats(serial string) (content.GameCheats, bool) {
-	gc, ok := f[serial]
+func (f fakeProvider) GameCheats(key string) (content.GameCheats, bool) {
+	gc, ok := f[key]
 	return gc, ok
 }
 
+// one returns cheats with a single unfiltered set of Action Replay cheats.
+func one(list ...content.GameCheat) content.GameCheats {
+	return content.GameCheats{Sets: []content.CheatSet{{ActionReplay: list}}}
+}
+
+// key returns a Target with only the entry key.
+func key(k string) Target { return Target{Key: k} }
+
 func TestLoadFromProvider(t *testing.T) {
-	p := fakeProvider{"T-1234G": {Serial: "T-1234G", MasterCode: "F6000914 C305", Cheats: []content.GameCheat{
-		{Name: "Lives", Code: "160EF100 0009"},
-		{Name: "Broken", Code: "not a code"},
-		{Name: "Time", Code: "160C5238 0000\n360C523A 0063"},
-	}}}
+	p := fakeProvider{"game": one(
+		content.GameCheat{Name: "Lives", Code: "160EF100 0009"},
+		content.GameCheat{Name: "Broken", Code: "not a code"},
+		content.GameCheat{Name: "Time", Code: "160C5238 0000\n360C523A 0063"},
+	)}
 	settings := &storage.GameSettingsFile{}
 
-	s := Load("T-1234G", p, settings, cheats.SystemSaturn, true, ramSpaces)
+	s := Load(key("game"), content.GameMetadata{}, p, settings, cheats.SystemSaturn, true, ramSpaces)
 	if len(s.Database) != 2 {
 		t.Fatalf("database = %+v, want the 2 cheats that parse", s.Database)
 	}
@@ -39,10 +47,10 @@ func TestLoadFromProvider(t *testing.T) {
 		t.Errorf("database 1 = %+v", s.Database[1])
 	}
 
-	if s := Load("T-9999G", p, settings, cheats.SystemSaturn, true, ramSpaces); s.Database != nil {
+	if s := Load(key("other"), content.GameMetadata{}, p, settings, cheats.SystemSaturn, true, ramSpaces); s.Database != nil {
 		t.Errorf("game without an entry: database = %+v, want none", s.Database)
 	}
-	if s := Load("T-1234G", nil, settings, cheats.SystemSaturn, true, ramSpaces); s.Database != nil {
+	if s := Load(key("game"), content.GameMetadata{}, nil, settings, cheats.SystemSaturn, true, ramSpaces); s.Database != nil {
 		t.Errorf("nil provider: database = %+v, want none", s.Database)
 	}
 }
@@ -107,17 +115,17 @@ func TestNameOfID(t *testing.T) {
 }
 
 func TestLoadLeavesOutUnsupportedSpaces(t *testing.T) {
-	p := fakeProvider{"MK-1079-00": {Serial: "MK-1079-00", Cheats: []content.GameCheat{
-		{Name: "RAM", Code: "FFFE5E:0001"},
-		{Name: "ROM", Code: "RHDT-C6VJ"},
-		{Name: "ROM and RAM", Code: "01C728:4E71\nFFFE5E:0001"},
-	}}}
+	p := fakeProvider{"game": one(
+		content.GameCheat{Name: "RAM", Code: "FFFE5E:0001"},
+		content.GameCheat{Name: "ROM", Code: "RHDT-C6VJ"},
+		content.GameCheat{Name: "ROM and RAM", Code: "01C728:4E71\nFFFE5E:0001"},
+	)}
 	settings := &storage.GameSettingsFile{Cheats: storage.CheatSettings{Custom: []storage.CustomCheat{
 		{Name: "My ROM", Code: "RHDT-C6VJ"},
 		{Name: "My RAM", Code: "FFFE5E:0001"},
 	}}}
 
-	s := Load("MK-1079-00", p, settings, cheats.SystemMegaDrive, true, ramSpaces)
+	s := Load(key("game"), content.GameMetadata{}, p, settings, cheats.SystemMegaDrive, true, ramSpaces)
 	if len(s.Database) != 1 || s.Database[0].Name != "RAM" {
 		t.Errorf("RAM only: database = %+v, want only the RAM cheat", s.Database)
 	}
@@ -129,7 +137,7 @@ func TestLoadLeavesOutUnsupportedSpaces(t *testing.T) {
 	}
 
 	all := cheats.SpaceSet(cheats.SpaceBus, cheats.SpaceFlat, cheats.SpaceROM)
-	s = Load("MK-1079-00", p, settings, cheats.SystemMegaDrive, true, all)
+	s = Load(key("game"), content.GameMetadata{}, p, settings, cheats.SystemMegaDrive, true, all)
 	if len(s.Database) != 3 {
 		t.Errorf("RAM and ROM: database = %+v, want all 3", s.Database)
 	}
@@ -141,11 +149,10 @@ func TestLoadLeavesOutUnsupportedSpaces(t *testing.T) {
 func TestLoadMasterCode(t *testing.T) {
 	all := cheats.SpaceSet(cheats.SpaceBus, cheats.SpaceFlat, cheats.SpaceROM)
 	settings := &storage.GameSettingsFile{}
-	gc := content.GameCheats{Serial: "T-83096-00", MasterCode: "REDT-C6X2", MasterCodeRequired: true, Cheats: []content.GameCheat{
-		{Name: "Invincibility", Code: "AVNT-CA8L"},
-	}}
+	gc := one(content.GameCheat{Name: "Invincibility", Code: "AVNT-CA8L"})
+	gc.MasterCodes = []content.MasterCode{{Code: "REDT-C6X2", Required: true}}
 
-	s := Load("T-83096-00", fakeProvider{"T-83096-00": gc}, settings, cheats.SystemMegaDrive, true, all)
+	s := Load(key("game"), content.GameMetadata{}, fakeProvider{"game": gc}, settings, cheats.SystemMegaDrive, true, all)
 	if s.Master == nil || s.Master.ID != "REDT-C6X2" || s.Master.Name != "Master code" {
 		t.Fatalf("master = %+v, want the master code", s.Master)
 	}
@@ -153,16 +160,17 @@ func TestLoadMasterCode(t *testing.T) {
 		t.Errorf("database = %+v, want only the listed cheat", s.Database)
 	}
 
-	for name, g := range map[string]content.GameCheats{
-		"not required": {MasterCode: "REDT-C6X2"},
-		"empty":        {MasterCodeRequired: true},
-		"invalid":      {MasterCode: "NOT A CODE", MasterCodeRequired: true},
+	for name, m := range map[string]content.MasterCode{
+		"not required": {Code: "REDT-C6X2"},
+		"empty":        {Required: true},
+		"invalid":      {Code: "NOT A CODE", Required: true},
 	} {
-		if s := Load("X", fakeProvider{"X": g}, settings, cheats.SystemMegaDrive, true, all); s.Master != nil {
+		g := content.GameCheats{MasterCodes: []content.MasterCode{m}}
+		if s := Load(key("x"), content.GameMetadata{}, fakeProvider{"x": g}, settings, cheats.SystemMegaDrive, true, all); s.Master != nil {
 			t.Errorf("%s: master = %+v, want none", name, s.Master)
 		}
 	}
-	if s := Load("T-83096-00", fakeProvider{"T-83096-00": gc}, settings, cheats.SystemMegaDrive, true, ramSpaces); s.Master != nil {
+	if s := Load(key("game"), content.GameMetadata{}, fakeProvider{"game": gc}, settings, cheats.SystemMegaDrive, true, ramSpaces); s.Master != nil {
 		t.Errorf("no ROM access: master = %+v, want none", s.Master)
 	}
 }
@@ -181,5 +189,166 @@ func TestApplied(t *testing.T) {
 	}
 	if got := (Set{}).Applied([]cheats.Cheat{rom}); len(got) != 1 || got[0].ID != "R" {
 		t.Errorf("no master code: %+v", got)
+	}
+}
+
+func TestDatabaseCheatsAllowed(t *testing.T) {
+	final := func(dist string) content.Release {
+		return content.Release{Content: content.ContentFinal, Distribution: dist}
+	}
+	tests := []struct {
+		name     string
+		releases []content.Release
+		want     bool
+	}{
+		{"no releases", nil, true},
+		{"retail", []content.Release{final(content.DistributionRetail)}, true},
+		{"rerelease", []content.Release{final(content.DistributionRerelease)}, true},
+		{"compilation", []content.Release{final(content.DistributionCompilation)}, true},
+		{"channel", []content.Release{final(content.DistributionChannel)}, true},
+		{"no distribution", []content.Release{final("")}, true},
+		{"final and proto", []content.Release{{Content: "proto"}, final(content.DistributionRetail)}, true},
+	}
+	for _, c := range content.BuildContents {
+		tests = append(tests, struct {
+			name     string
+			releases []content.Release
+			want     bool
+		}{c, []content.Release{{Content: c}}, false})
+	}
+	for _, tt := range tests {
+		if got := DatabaseCheatsAllowed(tt.releases); got != tt.want {
+			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestMatches(t *testing.T) {
+	tgt := Target{Key: "game", ID: "T-1", CRC32: "aabbccdd"}
+	tests := []struct {
+		name string
+		f    content.CheatFilter
+		want bool
+	}{
+		{"no filter", content.CheatFilter{}, true},
+		{"id", content.CheatFilter{IDs: []string{"T-2", "T-1"}}, true},
+		{"other id", content.CheatFilter{IDs: []string{"T-2"}}, false},
+		{"crc", content.CheatFilter{CRC32: []string{"AABBCCDD"}}, true},
+		{"other crc", content.CheatFilter{CRC32: []string{"11111111"}}, false},
+		{"both", content.CheatFilter{IDs: []string{"T-1"}, CRC32: []string{"aabbccdd"}}, true},
+		{"id matches, crc not", content.CheatFilter{IDs: []string{"T-1"}, CRC32: []string{"11111111"}}, false},
+	}
+	for _, tt := range tests {
+		if got := matches(tt.f, tgt); got != tt.want {
+			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
+		}
+	}
+	if matches(content.CheatFilter{IDs: []string{"T-1"}}, Target{Key: "game"}) {
+		t.Error("row with no ID matched an ID filter")
+	}
+	if matches(content.CheatFilter{CRC32: []string{"aabbccdd"}}, Target{Key: "game"}) {
+		t.Error("row with no CRC matched a CRC filter")
+	}
+}
+
+func TestMasterFor(t *testing.T) {
+	codes := []content.MasterCode{
+		{Code: "ALL"},
+		{CheatFilter: content.CheatFilter{IDs: []string{"T-1"}}, Code: "ID", Required: true},
+		{CheatFilter: content.CheatFilter{CRC32: []string{"aabbccdd"}}, Code: "CRC"},
+	}
+	tests := []struct {
+		name string
+		t    Target
+		want string
+	}{
+		{"crc over id", Target{ID: "T-1", CRC32: "aabbccdd"}, "CRC"},
+		{"id over none", Target{ID: "T-1", CRC32: "11111111"}, "ID"},
+		{"none", Target{ID: "T-2"}, "ALL"},
+	}
+	for _, tt := range tests {
+		m, ok := masterFor(codes, tt.t)
+		if !ok || m.Code != tt.want {
+			t.Errorf("%s: got %+v %v, want %s", tt.name, m, ok, tt.want)
+		}
+	}
+	if _, ok := masterFor(codes[1:], Target{ID: "T-2"}); ok {
+		t.Error("no matching entry: got a master code")
+	}
+}
+
+func TestLoadFiltersSets(t *testing.T) {
+	gc := content.GameCheats{
+		MasterCodes: []content.MasterCode{
+			{CheatFilter: content.CheatFilter{IDs: []string{"T-1"}}, Code: "000200:6002", Required: true},
+			{CheatFilter: content.CheatFilter{CRC32: []string{"bbbbbbbb"}}, Code: "000200:6004"},
+		},
+		Sets: []content.CheatSet{
+			{ActionReplay: []content.GameCheat{{Name: "b all", Code: "FFFE00:0001"}}},
+			{CheatFilter: content.CheatFilter{IDs: []string{"T-1"}}, GameGenie: []content.GameCheat{{Name: "A id", Code: "000300:4E71"}}},
+			{CheatFilter: content.CheatFilter{CRC32: []string{"aaaaaaaa"}}, ActionReplay: []content.GameCheat{{Name: "c crc", Code: "FFFE02:0001"}}},
+			{CheatFilter: content.CheatFilter{IDs: []string{"T-2"}, CRC32: []string{"cccccccc"}}, ActionReplay: []content.GameCheat{{Name: "d both", Code: "FFFE04:0001"}}},
+		},
+	}
+	md := content.GameMetadata{Releases: []content.Release{
+		{Content: content.ContentFinal, Media: []content.Media{{CRC32: "aaaaaaaa"}, {CRC32: "bbbbbbbb"}, {CRC32: "cccccccc"}}},
+		{Content: "proto", Media: []content.Media{{CRC32: "dddddddd"}}},
+	}}
+	p := fakeProvider{"game": gc}
+	all := cheats.SpaceSet(cheats.SpaceBus, cheats.SpaceFlat, cheats.SpaceROM)
+	settings := &storage.GameSettingsFile{}
+	names := func(s Set) []string {
+		var out []string
+		for _, c := range s.Database {
+			out = append(out, c.Name)
+		}
+		return out
+	}
+	tests := []struct {
+		name   string
+		t      Target
+		want   []string
+		master bool
+	}{
+		{"id and crc", Target{Key: "game", ID: "T-1", CRC32: "aaaaaaaa"}, []string{"A id", "b all", "c crc"}, true},
+		{"crc master not required", Target{Key: "game", ID: "T-1", CRC32: "bbbbbbbb"}, []string{"A id", "b all"}, false},
+		{"both filters", Target{Key: "game", ID: "T-2", CRC32: "cccccccc"}, []string{"b all", "d both"}, false},
+		{"translation", Target{Key: "game", ID: "T-1", CRC32: "eeeeeeee"}, []string{"A id", "b all"}, true},
+		{"no id or crc", Target{Key: "game"}, []string{"b all"}, false},
+		{"pre-production", Target{Key: "game", ID: "T-1", CRC32: "dddddddd"}, nil, false},
+	}
+	for _, tt := range tests {
+		s := Load(tt.t, md, p, settings, cheats.SystemMegaDrive, true, all)
+		got := names(s)
+		if len(got) != len(tt.want) {
+			t.Errorf("%s: database %v, want %v", tt.name, got, tt.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != tt.want[i] {
+				t.Errorf("%s: database %v, want %v", tt.name, got, tt.want)
+				break
+			}
+		}
+		if (s.Master != nil) != tt.master {
+			t.Errorf("%s: master %+v, want present %v", tt.name, s.Master, tt.master)
+		}
+	}
+}
+
+func TestSelectedTarget(t *testing.T) {
+	g := &storage.GameEntry{GameID: "game", SelectedCart: 1, Carts: []storage.GameCart{
+		{File: "a", ID: "T-1", CRC32: "aaaaaaaa"},
+		{File: "b", ID: "T-2", CRC32: "bbbbbbbb"},
+	}}
+	if got := SelectedTarget(g); got != (Target{Key: "game", ID: "T-2", CRC32: "bbbbbbbb"}) {
+		t.Errorf("cartridge: %+v", got)
+	}
+	d := &storage.GameEntry{GameID: "disc", Discs: []storage.GameDisc{{ID: "T-9", CRC32: "cccccccc"}}}
+	if got := SelectedTarget(d); got != (Target{Key: "disc", ID: "T-9", CRC32: "cccccccc", Disc: true}) {
+		t.Errorf("disc: %+v", got)
+	}
+	if got := TargetAt(g, false, 5); got != (Target{Key: "game"}) {
+		t.Errorf("out of range: %+v", got)
 	}
 }

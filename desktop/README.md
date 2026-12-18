@@ -80,32 +80,80 @@ The app is a state machine that transitions between screens:
     number). The detail Overview page lists them when there is more than
     one, and the selected disc or cartridge file is the one launched and
     remembered.
+- Files with another product number join a game's entry when the
+  metadata groups that number into the game: a pre-production build with
+  its own ID (`builds` entry with `id_use` "own"), or a revision released
+  under its own ID (`releases` entry with an `id`). Each row keeps the
+  game ID its file carries. Grouping comes only from the metadata; file
+  names are never used to group. Files whose ID is shared with other
+  games or is a placeholder stay in the entry of that ID.
+- An entry's files are listed most likely to be played first: retail
+  before builds (demo, sample, beta, alpha, proto), then by region (USA,
+  Europe, Japan), then revisions oldest first, then by name or disc
+  number. A grouped file takes its build type, region and revision from
+  the metadata; any other file from the tags in its name, as a best
+  effort. The top file is selected for a game without a selection; a
+  selection stays on its file when the list is reordered.
+- Saves and save states are kept per file, under the game ID the file
+  carries, so a grouped build or revision has its own saves. Per-game
+  settings (including cheats) and screenshots belong to the entry and are
+  shared by all its files; enabled cheats apply to whichever file is
+  launched.
+- A scan only adds files to entries; it never removes an entry or a file.
+  Clean Library removes files that no longer exist, and a file listed in
+  an entry it no longer belongs in by the current metadata (such as after
+  a metadata update groups it into another game); an entry left with no
+  file has its play time, last played time and favorite merged into the
+  entry that holds the file.
+- A version 3 library is upgraded to version 4 at startup on an
+  "Upgrading library" screen: the scan folders are scanned again into a
+  new library, each row's CRC-32 (cartridge) or game ID (disc) is looked
+  up in the version 3 library and removed games to carry favorites, play
+  time, last played, added time and the selected file, and the saves,
+  states, screenshots, settings and artwork on disk are moved to their
+  version 4 places. Artwork is kept when its size and CRC-32 match an
+  image in the artwork index. Files the new library does not use and
+  removed.json are deleted. library.json is written last, so a cancelled
+  or interrupted upgrade runs again on the next launch.
 - Game metadata (title, region, developer, and more) from the emulator's
   `Metadata` source, looked up when shown; the library stores none of it,
-  and a game without metadata shows its file name
+  and a game without metadata shows its file name. A game whose files are
+  all grouped builds shows their build type after its title ("Comix Zone
+  (Beta)").
+- The detail Overview page lists a game's versions (each with its
+  variants and regions) and its pre-production builds (label and date).
+  A build whose file is in another entry is marked: "(in <game>)" for a
+  build carrying another game's ID, "(shared ID)", "(no ID)", or
+  "(separate entry)" for a build from a region the game was not released
+  in. "Also Contains" names the other products whose files carry the
+  game's ID.
 - The detail Overview page shows the Game ID: the metadata serial, or for
   a game without one its library key when that key is a product number
   (disc games, and cartridges the core identifies). A CRC32 key is not
   shown.
 - Artwork downloaded during library scans from the emulator's artwork site
-  (`Emulator.Artwork`): the site's `index.json` lists each game ID's images
-  (front and back covers, discs, carts, flyers, posters) with the values that tell
-  images of one type apart (disc number, region, variant letter), and their
-  size, CRC-32, and SHA-256. The index is used only when `index.sig` holds
+  (`Emulator.Artwork`): the site's `index-v2.json` lists each game's
+  images by game key (front and back covers, discs, carts, flyers,
+  posters) with the values that tell images of one type apart (disc
+  number, region, label, variant letter), and their size, CRC-32, and
+  SHA-256. A label marks an alternative image of a type and region, such
+  as a not-for-sale box. The index is used only when `index-v2.sig` holds
   a valid signature by one of the artwork `Keys`; otherwise no artwork is
-  downloaded. A scan downloads the images that are missing or whose size or
-  CRC-32 differs from the index, and keeps a download only when its size
-  and SHA-256 match. The Library setting "Artwork Download" limits which
-  images a scan downloads (all artwork, front cover, both covers, or none); with
-  none the index is not fetched. It never removes artwork already on disk. Images are stored under names built from
-  the index values, such as `disc_2_eu.webp` or `flyer_b.webp`. Images
-  larger than 4096x4096 are not decoded
-- The library and the detail sidebar show the front cover: one without a
-  region first, then USA, Japan, Europe, and any other region. The detail
-  Artwork page shows every image on disk, in order front, back, discs,
-  flyers, posters, by disc number, region and variant. A game without
-  `boxart.webp` shows its older `boxart.png`, which Clean Library removes
-  once `boxart.webp` is present
+  downloaded. A scan downloads the images that are missing or whose size
+  or CRC-32 differs from the index, and keeps a download only when its
+  size and SHA-256 match. The Library setting "Artwork Download" limits
+  which images a scan downloads (all artwork, front cover, both covers, or
+  none); with none the index is not fetched. It never removes artwork
+  already on disk. Images are stored under names built from the index
+  values, such as `disc_2_eu.webp`, `boxart_jp_seganet.webp` or
+  `flyer_b.webp`. Images larger than 4096x4096 are not decoded
+- The library and the detail sidebar show the front cover without a
+  label: the preferred region's first, then USA, Europe, Japan, any other
+  region, and one without a region. A labeled front is shown only when
+  the game has no other front. The detail Artwork page shows every image
+  on disk, in order front and back, discs, carts, flyers, posters, by
+  region (images without a label before labeled ones), disc number and
+  variant, with the region's name and the label's caption
 - Grid (icon) and list view modes
 - Sort by title, last played, or play time
 - Favorites filter
@@ -145,10 +193,14 @@ The app is a state machine that transitions between screens:
 ### Rumble
 
 Gamepad rumble support using .erumble rumble files (see the `rumble`
-module), supplied by the emulator's `Rumble` source and looked up by game
-ID when a game starts. A disc game uses a file for the disc being played
-(`<gameid>.disc<n>`) when the source has one, otherwise the game's shared
-file. Rumble needs the core to expose memory.
+module), supplied by the emulator's `Rumble` source and looked up by the
+game's library entry key when a game starts. One file covers a game: its
+variants name the builds it supports, and the variant for the launched
+file's game ID, CRC-32 and disc number is bound. A build that matches no
+variant gets no rumble. Rumble applies only to builds of the finished
+game sold at retail or given away (not for sale), and to files the
+metadata does not list, such as translations. Rumble needs the core to
+expose memory.
 
 Rumble files define memory addresses to monitor and the conditions that
 trigger haptic feedback. The rumble engine evaluates these conditions

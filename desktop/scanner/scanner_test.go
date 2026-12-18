@@ -6,12 +6,28 @@ import (
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/user-none/eblitui/coreif"
 	"github.com/user-none/eblitui/desktop/storage"
 )
+
+// discBefore and cartBefore are the row orders of an entry with no grouped
+// builds: discs by disc number, carts by name
+var (
+	discBefore = storage.DiscLess("G", storage.Grouping{})
+	cartBefore = storage.CartLess("G", storage.Grouping{})
+)
+
+// scanFile identifies the file at path and merges its record, as a scan
+// does for each file it finds
+func scanFile(s *Scanner, path string) {
+	if r, ok := s.identify(path); ok {
+		s.mergeRecords([]fileRecord{r})
+	}
+}
 
 // upsertDiscs adds each disc with upsertRow, starting with no rows
 func upsertDiscs(sel int, discs ...storage.GameDisc) ([]storage.GameDisc, int) {
@@ -259,7 +275,7 @@ func TestNewScanner(t *testing.T) {
 		"aabbccdd": {GameID: "aabbccdd", Favorite: true},
 	}
 
-	s := NewScanner(dirs, excluded, existing, []string{".sms"}, 0, false, nil, nil, Sources{})
+	s := NewScanner(dirs, excluded, existing, []string{".sms"}, false, nil, nil, Sources{})
 
 	if len(s.directories) != 2 {
 		t.Errorf("expected 2 directories, got %d", len(s.directories))
@@ -373,7 +389,7 @@ func TestScanDirectoryWithExclusions(t *testing.T) {
 }
 
 func TestScannerCancellation(t *testing.T) {
-	s := NewScanner(nil, nil, nil, nil, 0, false, nil, nil, Sources{})
+	s := NewScanner(nil, nil, nil, nil, false, nil, nil, Sources{})
 
 	if s.isCancelled() {
 		t.Error("new scanner should not be cancelled")
@@ -389,7 +405,7 @@ func TestScannerCancellation(t *testing.T) {
 }
 
 func TestScannerGamesCount(t *testing.T) {
-	s := NewScanner(nil, nil, nil, nil, 0, false, nil, nil, Sources{})
+	s := NewScanner(nil, nil, nil, nil, false, nil, nil, Sources{})
 
 	if s.gamesCount() != 0 {
 		t.Errorf("expected 0 games, got %d", s.gamesCount())
@@ -401,14 +417,7 @@ func TestScannerGamesCount(t *testing.T) {
 	}
 }
 
-func TestNewScannerDefaultConsoleID(t *testing.T) {
-	s := NewScanner(nil, nil, nil, nil, 42, false, nil, nil, Sources{})
-	if s.defaultConsoleID != 42 {
-		t.Errorf("expected defaultConsoleID 42, got %d", s.defaultConsoleID)
-	}
-}
-
-func TestProcessCartridgeUsesExistingEntry(t *testing.T) {
+func TestScanCartridgeUsesExistingEntry(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dir)
 	t.Setenv("HOME", dir)
@@ -433,8 +442,8 @@ func TestProcessCartridgeUsesExistingEntry(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			existing := map[string]*storage.GameEntry{key: tt.existing}
-			s := NewScanner(nil, nil, existing, []string{".sms"}, 0, false, nil, nil, Sources{})
-			s.processCartridge(path)
+			s := NewScanner(nil, nil, existing, []string{".sms"}, false, nil, nil, Sources{})
+			scanFile(s, path)
 
 			got := s.Games()[key]
 			if got == nil {
@@ -468,10 +477,10 @@ func (testCartridgeIdentifier) CartridgeInfo(rom []byte) (coreif.CartridgeInfo, 
 	return coreif.CartridgeInfo{ProductNumber: string(rom[:8])}, true
 }
 
-// TestProcessCartridgeIdentifier tests that a core with a cartridge
+// TestScanCartridgeIdentifier tests that a core with a cartridge
 // identifier keys cartridges by the cleaned product number, and that a
 // cartridge without a usable product number is not added.
-func TestProcessCartridgeIdentifier(t *testing.T) {
+func TestScanCartridgeIdentifier(t *testing.T) {
 	dir := t.TempDir()
 	tests := []struct {
 		name string
@@ -489,8 +498,8 @@ func TestProcessCartridgeIdentifier(t *testing.T) {
 			if err := os.WriteFile(path, tt.rom, 0o644); err != nil {
 				t.Fatalf("WriteFile: %v", err)
 			}
-			s := NewScanner(nil, nil, nil, []string{".md"}, 0, false, nil, testCartridgeIdentifier{}, Sources{})
-			s.processCartridge(path)
+			s := NewScanner(nil, nil, nil, []string{".md"}, false, nil, testCartridgeIdentifier{}, Sources{})
+			scanFile(s, path)
 
 			games := s.Games()
 			crc := fmt.Sprintf("%08x", crc32.ChecksumIEEE(tt.rom))
@@ -526,9 +535,9 @@ func (testDiscIdentifier) DiscInfo(disc coreif.DiscReader) (coreif.DiscInfo, boo
 	return coreif.DiscInfo{ProductNumber: string(sector[:8]), DiscNumber: 1, DiscTotal: 1}, true
 }
 
-// TestProcessDiscFormats tests that a disc is found and keyed by its
+// TestScanDiscFormats tests that a disc is found and keyed by its
 // product number whether it is a cue sheet with its bin or a zip of both.
-func TestProcessDiscFormats(t *testing.T) {
+func TestScanDiscFormats(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dir)
 	t.Setenv("HOME", dir)
@@ -590,9 +599,9 @@ func TestProcessDiscFormats(t *testing.T) {
 
 	for _, path := range []string{cuePath, zipPath} {
 		t.Run(filepath.Ext(path), func(t *testing.T) {
-			s := NewScanner(nil, nil, nil, nil, 0, true, testDiscIdentifier{}, nil, Sources{})
-			s.processROM(otherPath)
-			s.processROM(path)
+			s := NewScanner(nil, nil, nil, nil, true, testDiscIdentifier{}, nil, Sources{})
+			scanFile(s, otherPath)
+			scanFile(s, path)
 
 			games := s.Games()
 			if len(games) != 1 {
@@ -604,6 +613,10 @@ func TestProcessDiscFormats(t *testing.T) {
 			}
 			if len(got.Discs) != 1 || got.Discs[0].File != path || got.Discs[0].Name != "(USA)" {
 				t.Errorf("Discs = %+v, want one disc at %q named (USA)", got.Discs, path)
+			}
+			// The disc is hashed on the disc opened to identify it
+			if want := fmt.Sprintf("%08x", crc32.ChecksumIEEE(bin)); len(got.Discs) == 1 && got.Discs[0].CRC32 != want {
+				t.Errorf("CRC-32 = %q, want %s", got.Discs[0].CRC32, want)
 			}
 		})
 	}
@@ -632,17 +645,18 @@ func cartFiles(carts []storage.GameCart) []string {
 	return files
 }
 
-func TestProcessCartridgeMergesSameKey(t *testing.T) {
+func TestScanCartridgeMergesSameKey(t *testing.T) {
 	dir := t.TempDir()
 	roms := map[string]string{
 		"Sonic The Hedgehog 2 (World) (Beta) (1992-09-14).md": "00001051 beta",
 		"Sonic The Hedgehog 2 (World).md":                     "00001051 retail",
 		"Sonic The Hedgehog 2 (World) (Rev A).md":             "00001051 rev a",
 	}
+	// Retail files first by name, then the beta by its file name tag
 	want := []string{
 		filepath.Join(dir, "Sonic The Hedgehog 2 (World).md"),
-		filepath.Join(dir, "Sonic The Hedgehog 2 (World) (Beta) (1992-09-14).md"),
 		filepath.Join(dir, "Sonic The Hedgehog 2 (World) (Rev A).md"),
+		filepath.Join(dir, "Sonic The Hedgehog 2 (World) (Beta) (1992-09-14).md"),
 	}
 	orders := [][]string{
 		{"Sonic The Hedgehog 2 (World) (Beta) (1992-09-14).md", "Sonic The Hedgehog 2 (World) (Rev A).md", "Sonic The Hedgehog 2 (World).md"},
@@ -650,9 +664,9 @@ func TestProcessCartridgeMergesSameKey(t *testing.T) {
 	}
 	for _, order := range orders {
 		paths := writeCarts(t, dir, roms, order)
-		s := NewScanner(nil, nil, nil, []string{".md"}, 0, false, nil, testCartridgeIdentifier{}, Sources{})
+		s := NewScanner(nil, nil, nil, []string{".md"}, false, nil, testCartridgeIdentifier{}, Sources{})
 		for _, p := range paths {
-			s.processCartridge(p)
+			scanFile(s, p)
 		}
 		games := s.Games()
 		if len(games) != 1 {
@@ -672,7 +686,98 @@ func TestProcessCartridgeMergesSameKey(t *testing.T) {
 	}
 }
 
-func TestProcessCartridgeRescanKeepsSelection(t *testing.T) {
+// TestScanCartridgeGrouped tests that a file whose game ID is grouped
+// goes into the entry it is grouped into, keeping its own ID, ranked after
+// the retail file, while a file with an ungrouped ID keeps its own entry;
+// and that the scan never deletes the entry the build had before.
+func TestScanCartridgeGrouped(t *testing.T) {
+	dir := t.TempDir()
+	roms := map[string]string{
+		"Game Beta Build.md": "BETA0001 beta",
+		"Game (World).md":    "RETAIL01 retail",
+		"Other (World).md":   "OTHER001 other",
+	}
+	paths := writeCarts(t, dir, roms, []string{"Game Beta Build.md", "Game (World).md", "Other (World).md"})
+	existing := map[string]*storage.GameEntry{
+		"BETA0001": {GameID: "BETA0001", Carts: []storage.GameCart{{File: paths[0], ID: "BETA0001"}}, PlayTimeSeconds: 9},
+	}
+	s := NewScanner(nil, nil, existing, []string{".md"}, false, nil, testCartridgeIdentifier{}, Sources{})
+	s.SetGrouping(storage.Grouping{
+		Targets: map[string]string{"BETA0001": "RETAIL01"},
+		Types:   map[string]string{"BETA0001": "Beta"},
+	})
+	for _, p := range paths {
+		scanFile(s, p)
+	}
+	games := s.Games()
+	g := games["RETAIL01"]
+	if g == nil {
+		t.Fatalf("games = %v, want the RETAIL01 entry", games)
+	}
+	if got := cartFiles(g.Carts); fmt.Sprint(got) != fmt.Sprint([]string{paths[1], paths[0]}) {
+		t.Errorf("carts = %v, want retail then the grouped beta", got)
+	}
+	if g.Carts[1].ID != "BETA0001" || g.Carts[0].ID != "RETAIL01" || g.SelectedCart != 0 {
+		t.Errorf("rows = %+v sel %d, want each file's own ID and the retail file selected", g.Carts, g.SelectedCart)
+	}
+	if _, ok := games["BETA0001"]; ok {
+		t.Error("scan created an entry for the grouped ID")
+	}
+	if o := games["OTHER001"]; o == nil || len(o.Carts) != 1 {
+		t.Errorf("ungrouped file entry = %+v", o)
+	}
+	// The scan only adds: the build's old entry is not returned, so merging
+	// the scan leaves it as it was
+	if existing["BETA0001"] == nil || len(existing["BETA0001"].Carts) != 1 {
+		t.Error("scan changed the build's existing entry")
+	}
+}
+
+// TestScanCartridgeCRCPlacement tests that a cartridge whose ID another
+// game's cartridges reuse is placed by its CRC-32: a known CRC-32 puts it
+// in the other game's entry, any other CRC-32 leaves it in its ID's entry,
+// and the row keeps its own ID and the CRC-32.
+func TestScanCartridgeCRCPlacement(t *testing.T) {
+	dir := t.TempDir()
+	roms := map[string]string{
+		"Sequel (Beta).md": "FIRST001 sequel beta",
+		"First (World).md": "FIRST001 first retail",
+	}
+	paths := writeCarts(t, dir, roms, []string{"Sequel (Beta).md", "First (World).md"})
+	betaCRC := fmt.Sprintf("%08x", crc32.ChecksumIEEE([]byte(roms["Sequel (Beta).md"])))
+	s := NewScanner(nil, nil, nil, []string{".md"}, false, nil, testCartridgeIdentifier{}, Sources{})
+	s.SetGrouping(storage.Grouping{
+		CRCTargets: map[string]map[string]string{"FIRST001": {betaCRC: "SEQUEL01"}},
+	})
+	for _, p := range paths {
+		scanFile(s, p)
+	}
+	games := s.Games()
+	seq := games["SEQUEL01"]
+	if seq == nil || len(seq.Carts) != 1 || seq.Carts[0].File != paths[0] {
+		t.Fatalf("SEQUEL01 = %+v, want the beta", seq)
+	}
+	if seq.Carts[0].ID != "FIRST001" || seq.Carts[0].CRC32 != betaCRC {
+		t.Errorf("beta row = %+v, want its own ID and CRC-32", seq.Carts[0])
+	}
+	first := games["FIRST001"]
+	if first == nil || len(first.Carts) != 1 || first.Carts[0].File != paths[1] {
+		t.Fatalf("FIRST001 = %+v, want only the retail file", first)
+	}
+	if first.Carts[0].CRC32 == "" {
+		t.Error("retail row with a CRC-placed ID has no CRC-32")
+	}
+
+	// An ID not placed by CRC-32 keeps its CRC-32 too
+	s = NewScanner(nil, nil, nil, []string{".md"}, false, nil, testCartridgeIdentifier{}, Sources{})
+	scanFile(s, paths[1])
+	retailCRC := fmt.Sprintf("%08x", crc32.ChecksumIEEE([]byte(roms["First (World).md"])))
+	if c := s.Games()["FIRST001"].Carts[0]; c.CRC32 != retailCRC {
+		t.Errorf("row = %+v, want CRC-32 %s", c, retailCRC)
+	}
+}
+
+func TestScanCartridgeRescanKeepsSelection(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dir)
 	t.Setenv("HOME", dir)
@@ -690,9 +795,9 @@ func TestProcessCartridgeRescanKeepsSelection(t *testing.T) {
 			Added:           5,
 		},
 	}
-	s := NewScanner(nil, nil, existing, []string{".md"}, 0, false, nil, testCartridgeIdentifier{}, Sources{})
+	s := NewScanner(nil, nil, existing, []string{".md"}, false, nil, testCartridgeIdentifier{}, Sources{})
 	for _, p := range paths {
-		s.processCartridge(p)
+		scanFile(s, p)
 	}
 	g := s.Games()["00001051"]
 	if g == nil || len(g.Carts) != 2 || g.PlayTimeSeconds != 40 || g.Added != 5 {
@@ -703,6 +808,45 @@ func TestProcessCartridgeRescanKeepsSelection(t *testing.T) {
 	}
 	if existing["00001051"].Carts[0].File != paths[0] || len(existing["00001051"].Carts) != 1 {
 		t.Error("scan changed the existing entry's carts")
+	}
+}
+
+// TestSortEntries tests that the scan puts every entry's files in order at
+// its end, rows of files not seen in the scan included, keeping the
+// selected file.
+func TestSortEntries(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("APPDATA", dir)
+	roms := map[string]string{"Game (Beta).md": "00001051 beta"}
+	paths := writeCarts(t, dir, roms, []string{"Game (Beta).md"})
+	betaCRC := fmt.Sprintf("%08x", crc32.ChecksumIEEE([]byte(roms["Game (Beta).md"])))
+	existing := map[string]*storage.GameEntry{
+		"00001051": {
+			GameID: "00001051",
+			Carts: []storage.GameCart{
+				{File: "/elsewhere/Game (World) (Rev A).md", ID: "00001051", CRC32: "00000002"},
+				{File: "/elsewhere/Game (World).md", ID: "00001051", CRC32: "00000001"},
+			},
+			SelectedCart: 1,
+		},
+	}
+	s := NewScanner(nil, nil, existing, []string{".md"}, false, nil, testCartridgeIdentifier{}, Sources{})
+	s.SetGrouping(storage.Grouping{CartOrders: map[string]storage.CartOrder{
+		"00000001": {Regions: []string{"world"}, Position: 0},
+		"00000002": {Regions: []string{"world"}, Position: 1},
+		betaCRC:    {Type: "Beta", Regions: []string{"world"}, Position: 2},
+	}})
+	scanFile(s, paths[0])
+	s.sortEntries()
+	g := s.Games()["00001051"]
+	want := []string{"/elsewhere/Game (World).md", "/elsewhere/Game (World) (Rev A).md", paths[0]}
+	if !slices.Equal(cartFiles(g.Carts), want) {
+		t.Errorf("carts = %v, want %v", cartFiles(g.Carts), want)
+	}
+	if g.Carts[g.SelectedCart].File != want[0] {
+		t.Errorf("selected %q, want %q", g.Carts[g.SelectedCart].File, want[0])
 	}
 }
 
@@ -737,7 +881,7 @@ func writeDisc(t *testing.T, dir, name, product string, number int) string {
 	return path
 }
 
-func TestProcessDiscSelection(t *testing.T) {
+func TestScanDiscSelection(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dir)
 	t.Setenv("HOME", dir)
@@ -747,9 +891,9 @@ func TestProcessDiscSelection(t *testing.T) {
 	tr := writeDisc(t, dir, "Game (USA) (Disc 1) (En. Trans)", "T-12345G", 1)
 
 	t.Run("new game launches disc 1", func(t *testing.T) {
-		s := NewScanner(nil, nil, nil, nil, 0, true, testMultiDiscIdentifier{}, nil, Sources{})
-		s.processDisc(d2)
-		s.processDisc(d1)
+		s := NewScanner(nil, nil, nil, nil, true, testMultiDiscIdentifier{}, nil, Sources{})
+		scanFile(s, d2)
+		scanFile(s, d1)
 		g := s.Games()["T-12345G"]
 		if g == nil || len(g.Discs) != 2 || g.Discs[g.SelectedDisc].File != d1 {
 			t.Fatalf("entry = %+v, want disc 1 selected", g)
@@ -760,15 +904,38 @@ func TestProcessDiscSelection(t *testing.T) {
 		existing := map[string]*storage.GameEntry{
 			"T-12345G": {
 				GameID:       "T-12345G",
-				Discs:        []storage.GameDisc{{Index: 0, File: d1}, {Index: 1, File: d2}},
+				Discs:        []storage.GameDisc{{Index: 0, File: d1, Name: "(USA) (Disc 1)"}, {Index: 1, File: d2, Name: "(USA) (Disc 2)"}},
 				SelectedDisc: 1,
 			},
 		}
-		s := NewScanner(nil, nil, existing, nil, 0, true, testMultiDiscIdentifier{}, nil, Sources{})
-		s.processDisc(tr)
+		s := NewScanner(nil, nil, existing, nil, true, testMultiDiscIdentifier{}, nil, Sources{})
+		scanFile(s, tr)
 		g := s.Games()["T-12345G"]
 		if g == nil || len(g.Discs) != 3 || g.Discs[1].File != tr || g.Discs[g.SelectedDisc].File != d2 {
 			t.Fatalf("entry = %+v, want the translation added and disc 2 still selected", g)
 		}
 	})
+}
+
+// TestScanDiscGrouped tests that a demo disc whose product number is
+// grouped goes into the game's entry after the game's discs, keeping its
+// own ID
+func TestScanDiscGrouped(t *testing.T) {
+	dir := t.TempDir()
+	demo := writeDisc(t, dir, "Game Taikenban (Japan)", "DEMO-01G", 1)
+	d1 := writeDisc(t, dir, "Game (Japan) (Disc 1)", "T-12345G", 1)
+	s := NewScanner(nil, nil, nil, nil, true, testMultiDiscIdentifier{}, nil, Sources{})
+	s.SetGrouping(storage.Grouping{
+		Targets: map[string]string{"DEMO-01G": "T-12345G"},
+		Types:   map[string]string{"DEMO-01G": "Demo"},
+	})
+	scanFile(s, demo)
+	scanFile(s, d1)
+	g := s.Games()["T-12345G"]
+	if g == nil || len(s.Games()) != 1 || len(g.Discs) != 2 {
+		t.Fatalf("games = %v, want one entry with both discs", s.Games())
+	}
+	if g.Discs[0].File != d1 || g.Discs[1].File != demo || g.Discs[1].ID != "DEMO-01G" || g.Discs[0].ID != "T-12345G" {
+		t.Errorf("discs = %+v, want the game's disc, then the demo with its own ID", g.Discs)
+	}
 }

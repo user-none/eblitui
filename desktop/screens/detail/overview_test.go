@@ -6,6 +6,7 @@ package detail
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,43 +22,20 @@ func TestRegionText(t *testing.T) {
 		regions []string
 		want    string
 	}{
-		{[]string{"USA"}, "USA"},
-		{[]string{"Europe", "USA"}, "Europe, USA"},
-		{[]string{"Europe", "Germany", "France"}, "Europe"},
-		{[]string{"Germany", "France"}, "Europe"},
-		{[]string{"USA", "Brazil", "Europe", "Korea"}, "USA, Europe"},
-		{[]string{"Japan", "USA", "Europe"}, "Japan, USA, Europe"},
-		{[]string{"Japan", "Atlantis"}, "Japan"},
-		{[]string{"Korea"}, "Unknown"},
-		{[]string{"Atlantis"}, "Unknown"},
+		{[]string{"us"}, "USA"},
+		{[]string{"eu", "us"}, "Europe, USA"},
+		{[]string{"eu", "de", "fr"}, "Europe"},
+		{[]string{"de", "fr"}, "Europe"},
+		{[]string{"us", "br", "eu", "kr"}, "USA, Europe"},
+		{[]string{"jp", "us", "eu"}, "Japan, USA, Europe"},
+		{[]string{"jp", "xx"}, "Japan"},
+		{[]string{"kr"}, "Unknown"},
+		{[]string{"xx"}, "Unknown"},
+		{[]string{"USA"}, "Unknown"},
 		{nil, "Unknown"},
 	} {
 		if got := regionText(tc.regions); got != tc.want {
 			t.Errorf("regionText(%v) = %q, want %q", tc.regions, got, tc.want)
-		}
-	}
-}
-
-func TestPublisherText(t *testing.T) {
-	soa := content.Publisher{Name: "Sega of America", Regions: []string{"USA"}}
-	se := content.Publisher{Name: "Sega Europe", Regions: []string{"Europe", "Germany"}}
-	tec := content.Publisher{Name: "Tec Toy", Regions: []string{"Brazil"}}
-	for _, tc := range []struct {
-		publishers []content.Publisher
-		regions    []string
-		want       string
-	}{
-		{[]content.Publisher{soa}, []string{"USA"}, "Sega of America"},
-		{[]content.Publisher{se, soa}, []string{"USA", "Europe", "Germany"}, "Sega of America, Sega Europe"},
-		{[]content.Publisher{soa, tec, se}, []string{"USA", "Brazil", "Europe"}, "Sega of America, Sega Europe"},
-		{[]content.Publisher{se, soa}, []string{"Germany", "USA"}, "Sega Europe, Sega of America"},
-		{[]content.Publisher{tec, soa}, []string{"USA"}, "Sega of America"},
-		{[]content.Publisher{tec}, []string{"Brazil"}, ""},
-		{[]content.Publisher{{Name: "Samsung", Regions: []string{"Korea"}}}, []string{"Korea"}, ""},
-		{nil, []string{"USA"}, ""},
-	} {
-		if got := publisherText(tc.publishers, tc.regions); got != tc.want {
-			t.Errorf("publisherText(%v, %v) = %q, want %q", tc.publishers, tc.regions, got, tc.want)
 		}
 	}
 }
@@ -127,10 +105,14 @@ func TestPlayersText(t *testing.T) {
 // without metadata
 type overviewCallback struct {
 	fakeCallback
+	md *content.GameMetadata // metadata returned for every game, none when nil
 }
 
 func (c *overviewCallback) GameMetadata(string) (content.GameMetadata, bool) {
-	return content.GameMetadata{}, false
+	if c.md == nil {
+		return content.GameMetadata{}, false
+	}
+	return *c.md, true
 }
 func (c *overviewCallback) GameTitle(*storage.GameEntry) string { return "Game" }
 
@@ -153,25 +135,56 @@ func buildOverview(t *testing.T, lib *storage.Library, game *storage.GameEntry) 
 	return o, focus
 }
 
+// TestOverviewSelectionReloadsAchievements tests that choosing a cartridge
+// or disc row retires the lookup of the previously selected file and
+// clears its progress, so the page shows the progress of the selected
+// file.
+func TestOverviewSelectionReloadsAchievements(t *testing.T) {
+	tests := []struct {
+		name string
+		game *storage.GameEntry
+		key  string
+	}{
+		{"cartridge", &storage.GameEntry{GameID: "g", Carts: []storage.GameCart{{File: "/roms/a.md"}, {File: "/roms/b.md"}}}, "cart-1"},
+		{"disc", &storage.GameEntry{GameID: "g", Discs: []storage.GameDisc{{Index: 0, File: "/roms/d1.cue"}, {Index: 1, File: "/roms/d2.cue"}}}, "disc-1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lib := storage.DefaultLibrary()
+			lib.AddGame(*tt.game)
+			o, focus := buildOverview(t, lib, tt.game)
+			gen := o.loadGen
+			o.achFound = true
+			o.achProgress = &rcheevos.UserProgressEntry{NumAchievements: 5}
+
+			pressButton(t, focus.targets[tt.key])
+			if o.loadGen != gen+1 {
+				t.Errorf("loadGen = %d, want %d", o.loadGen, gen+1)
+			}
+			if o.achFound || o.achProgress != nil {
+				t.Errorf("found %v progress %v, want the previous file's progress cleared", o.achFound, o.achProgress)
+			}
+		})
+	}
+}
+
 func TestOverviewGameID(t *testing.T) {
-	game := &storage.GameEntry{GameID: "00054503-00"}
 	tests := []struct {
 		name        string
 		productKeys bool
-		md          content.GameMetadata
-		hasMetadata bool
+		game        *storage.GameEntry
 		want        string
 	}{
-		{"metadata serial", false, content.GameMetadata{Serial: "T-1"}, true, "T-1"},
-		{"product number key without metadata", true, content.GameMetadata{}, false, "00054503-00"},
-		{"metadata without serial", true, content.GameMetadata{Title: "Game"}, true, "00054503-00"},
-		{"CRC32 key without metadata", false, content.GameMetadata{}, false, ""},
+		{"selected cartridge's ID", true, &storage.GameEntry{GameID: "sonic-the-hedgehog", Carts: []storage.GameCart{{ID: "00001009-00"}, {ID: "G-4026-00"}}, SelectedCart: 1}, "G-4026-00"},
+		{"selected disc's ID", true, &storage.GameEntry{GameID: "bug", Discs: []storage.GameDisc{{ID: "MK-81004"}, {ID: "GS-9063"}}, SelectedDisc: 1}, "GS-9063"},
+		{"product number key without metadata", true, &storage.GameEntry{GameID: "00054503-00", Carts: []storage.GameCart{{}}}, "00054503-00"},
+		{"CRC32 keys", false, &storage.GameEntry{GameID: "aabbccdd", Carts: []storage.GameCart{{ID: "aabbccdd"}}}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			o := NewOverviewSection(&fakeCallback{}, storage.DefaultLibrary(), nil, 0, tt.productKeys, func() int { return 800 })
-			o.SetGame(game, storage.FileStatus{})
-			if got := o.gameID(tt.md, tt.hasMetadata); got != tt.want {
+			o.SetGame(tt.game, storage.FileStatus{})
+			if got := o.gameID(); got != tt.want {
 				t.Errorf("gameID = %q, want %q", got, tt.want)
 			}
 		})
@@ -219,6 +232,31 @@ func TestOverviewCartridgesSection(t *testing.T) {
 	})
 }
 
+// TestOverviewCartridgesMetadataLabels tests that a cartridge row whose
+// CRC-32 the game's metadata lists shows the release label, and a row
+// without a listed CRC-32 shows its file name.
+func TestOverviewCartridgesMetadataLabels(t *testing.T) {
+	md := content.GameMetadata{Title: "Game", Releases: []content.Release{
+		{Label: "Retail", Content: content.ContentFinal, Revision: "Rev A", Regions: []string{"world"},
+			Media: []content.Media{{CRC32: "11111111"}}},
+	}}
+	game := &storage.GameEntry{GameID: "g", Carts: []storage.GameCart{
+		{File: "/roms/Game (World) (Rev A).md", CRC32: "11111111"},
+		{File: "/roms/Game (World) (Hack).md", CRC32: "22222222"},
+		{File: "/roms/Game (World) (Old).md"},
+	}}
+	o := NewOverviewSection(&overviewCallback{md: &md}, storage.DefaultLibrary(), nil, 0, false, func() int { return 800 })
+	o.SetGame(game, storage.FileStatus{CartMissing: make([]bool, len(game.Carts))})
+	focus := newFakeFocus()
+	o.Build(focus)
+	want := []string{"> Retail - Rev A (World)", "Game (World) (Hack)", "Game (World) (Old)"}
+	for i, w := range want {
+		if got := buttonLabel(t, focus.targets[fmt.Sprintf("cart-%d", i)]); got != w {
+			t.Errorf("row %d label = %q, want %q", i, got, w)
+		}
+	}
+}
+
 func TestOverviewDiscsAndCartridgesZones(t *testing.T) {
 	game := &storage.GameEntry{
 		GameID: "g",
@@ -260,5 +298,109 @@ func TestAddSelectionListTruncates(t *testing.T) {
 	short := focus.targets["cart-1"].(*widget.Button)
 	if got := buttonLabel(t, short); got != "[!] Short" || len(short.GetWidget().ToolTips) != 0 {
 		t.Errorf("short label = %q with %d tooltips, want \"[!] Short\" and none", got, len(short.GetWidget().ToolTips))
+	}
+}
+
+func TestOverviewTitleText(t *testing.T) {
+	game := &storage.GameEntry{GameID: "MK-10044-00"}
+	tests := []struct {
+		name        string
+		md          content.GameMetadata
+		hasMetadata bool
+		want        string
+	}{
+		{"metadata title without build type", content.GameMetadata{Title: "Comix Zone", Releases: []content.Release{{Label: "Beta", Content: "beta"}}}, true, "Comix Zone"},
+		{"metadata without title", content.GameMetadata{Releases: []content.Release{{Label: "Beta", Content: "beta"}}}, true, "Game"},
+		{"no metadata", content.GameMetadata{}, false, "Game"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o := NewOverviewSection(&overviewCallback{}, storage.DefaultLibrary(), nil, 0, false, func() int { return 800 })
+			o.SetGame(game, storage.FileStatus{})
+			if got := o.titleText(tt.md, tt.hasMetadata); got != tt.want {
+				t.Errorf("titleText = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestBuildDateText(t *testing.T) {
+	tests := []struct {
+		date string
+		want string
+	}{
+		{"1995-05-26", "May 26, 1995"},
+		{"1993-07", "Jul 1993"},
+		{"1994", "1994"},
+		{"", "Unknown"},
+		{"1993-13", "1993-13"},
+		{"1994-xx-xx", "1994-xx-xx"},
+	}
+	for _, tt := range tests {
+		if got := buildDateText(tt.date); got != tt.want {
+			t.Errorf("buildDateText(%q) = %q, want %q", tt.date, got, tt.want)
+		}
+	}
+}
+
+func TestBuildText(t *testing.T) {
+	titles := map[string]string{"00004049-01": "Sonic The Hedgehog"}
+	title := func(id string) string { return titles[id] }
+	tests := []struct {
+		r    content.Release
+		want string
+	}{
+		{content.Release{BuildDate: "1993-07-31", ID: "MK-1058-00", IDUse: content.IDUseRetail}, "Jul 31, 1993"},
+		{content.Release{BuildDate: "1993-07-31", ID: "X", IDUse: content.IDUseOwn}, "Jul 31, 1993"},
+		{content.Release{BuildDate: "1992-08-21", ID: "00004049-01", IDUse: content.IDUseReused}, "Aug 21, 1992 (ID of Sonic The Hedgehog)"},
+		{content.Release{ID: "NOTITLE", IDUse: content.IDUseReused}, "Unknown (ID of NOTITLE)"},
+		{content.Release{ID: "00000000-00", IDUse: content.IDUsePlaceholder}, "Unknown (shared ID)"},
+		{content.Release{IDUse: content.IDUseNone}, "Unknown (no ID)"},
+		{content.Release{BuildDate: "1995-05-26"}, "May 26, 1995"},
+	}
+	for _, tt := range tests {
+		if got := buildText(tt.r, title); got != tt.want {
+			t.Errorf("buildText(%+v) = %q, want %q", tt.r, got, tt.want)
+		}
+	}
+}
+
+func TestPreproductionReleases(t *testing.T) {
+	rs := []content.Release{
+		{Label: "Retail", Content: content.ContentFinal},
+		{Label: "Beta 1", Content: "beta"},
+		{Label: "Sega Channel", Content: content.ContentFinal},
+		{Label: "Taikenban", Content: "demo"},
+	}
+	got := preproductionReleases(rs)
+	if len(got) != 2 || got[0].Label != "Beta 1" || got[1].Label != "Taikenban" {
+		t.Errorf("preproductionReleases = %+v", got)
+	}
+}
+
+func TestVersionRows(t *testing.T) {
+	final := content.ContentFinal
+	rs := []content.Release{
+		{Label: "Retail", Content: final, Revision: "Rev A"},
+		{Label: "Virtual Console", Content: final, Revision: "Rev A"},
+		{Label: "Sonic Classic Collection", Content: final},
+		{Label: "Beta", Content: "beta", Revision: "1.000"},
+		{Label: "Retail", Content: final, Revision: "1.000", Regions: []string{"jp"}},
+		{Label: "Satakore", Content: final, Revision: "1.000", Regions: []string{"jp"}},
+		{Label: "Retail", Content: final, Revision: "Rev A", Regions: []string{"us", "eu"}},
+		{Content: final, Revision: "1.001", Regions: []string{"us"}},
+		{Label: "Retail", Content: final, Revision: "1.000", Regions: []string{"jp"}},
+		{Label: "Retail", Content: final, Revision: "1.002", Regions: []string{"br", "de"}},
+	}
+	want := [][2]string{
+		{"Rev A", "Retail, Virtual Console"},
+		{"Unknown", "Sonic Classic Collection"},
+		{"1.000", "Retail, Satakore (Japan)"},
+		{"Rev A", "Retail (USA, Europe)"},
+		{"1.001", "Unknown (USA)"},
+		{"1.002", "Retail (Brazil, Germany)"},
+	}
+	if got := versionRows(rs); !slices.Equal(got, want) {
+		t.Errorf("versionRows = %q, want %q", got, want)
 	}
 }

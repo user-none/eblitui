@@ -63,7 +63,7 @@ func TestArtworkLoadsPresentSides(t *testing.T) {
 		{"front and back", []string{"boxart.webp", "boxback.webp"}, []string{"boxart.webp", "boxback.webp"}},
 		{"front only", []string{"boxart.webp"}, []string{"boxart.webp"}},
 		{"back only", []string{"boxback.webp"}, []string{"boxback.webp"}},
-		{"legacy front", []string{"boxart.png"}, []string{"boxart.png"}},
+		{"png front", []string{"boxart.png"}, []string{"boxart.png"}},
 		{"none", nil, nil},
 		{"every type in display order",
 			[]string{"poster_b.webp", "poster_a.webp", "flyer.webp", "disc_2.webp", "disc_1.webp", "boxback.webp", "boxart.webp"},

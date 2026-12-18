@@ -14,6 +14,7 @@ import (
 	"github.com/user-none/eblitui/desktop/cheats"
 	"github.com/user-none/eblitui/desktop/content"
 	"github.com/user-none/eblitui/desktop/gamecheats"
+	"github.com/user-none/eblitui/desktop/metadata"
 	"github.com/user-none/eblitui/desktop/storage"
 	"github.com/user-none/eblitui/desktop/style"
 	"github.com/user-none/eblitui/desktop/types"
@@ -61,6 +62,7 @@ type CheatsSection struct {
 	spaces       cheats.Spaces // address spaces the core's cheats can use
 	contentWidth func() int
 	game         *storage.GameEntry
+	target       gamecheats.Target // the file the database cheats were chosen for
 
 	set           gamecheats.Set
 	gameSettings  *storage.GameSettingsFile // which cheats are on, and the custom cheats; shared with the Settings page
@@ -105,7 +107,55 @@ func (c *CheatsSection) SetGame(game *storage.GameEntry, gameSettings *storage.G
 	}
 
 	c.gameSettings = gameSettings
-	c.set = gamecheats.Load(game.GameID, c.provider, gameSettings, c.system, c.bigEndian, c.spaces)
+	c.load()
+}
+
+// load reads the cheats for the game's selected cartridge or disc.
+func (c *CheatsSection) load() {
+	c.target = gamecheats.SelectedTarget(c.game)
+	var md content.GameMetadata
+	if c.provider != nil {
+		md, _ = c.callback.GameMetadata(c.game.GameID)
+	}
+	c.set = gamecheats.Load(c.target, md, c.provider, c.gameSettings, c.system, c.bigEndian, c.spaces)
+}
+
+// followSelection reloads the cheats when the game's selected cartridge
+// or disc has changed since they were read, so the database cheats are
+// those of the file that would be launched.
+func (c *CheatsSection) followSelection() {
+	if c.game == nil || c.gameSettings == nil {
+		return
+	}
+	if gamecheats.SelectedTarget(c.game) != c.target {
+		c.load()
+	}
+}
+
+// fileLabel returns the label of the file the database cheats are for,
+// or "" when the game has only one file. A file the metadata lists by
+// CRC-32 shows its release; any other shows its file name.
+func (c *CheatsSection) fileLabel() string {
+	if len(c.game.Discs) <= 1 && len(c.game.Carts) <= 1 {
+		return ""
+	}
+	md, _ := c.callback.GameMetadata(c.game.GameID)
+	if len(c.game.Discs) > 1 {
+		i := c.game.SelectedDiscIndex()
+		d := c.game.Discs[i]
+		if label, ok := metadata.DiscLabel(md, d.CRC32, d.Index+1); ok {
+			return label
+		}
+		return d.Name
+	}
+	if len(c.game.Discs) == 0 && len(c.game.Carts) > 1 {
+		cart := c.game.Carts[c.game.SelectedCartIndex()]
+		if label, ok := metadata.CartLabel(md, cart.CRC32); ok {
+			return label
+		}
+		return cart.Name()
+	}
+	return ""
 }
 
 // EnabledCount returns how many cheats are on. Enabled IDs with no
@@ -114,6 +164,7 @@ func (c *CheatsSection) EnabledCount() int {
 	if c.gameSettings == nil {
 		return 0
 	}
+	c.followSelection()
 	return len(c.set.Enabled(c.gameSettings))
 }
 
@@ -148,6 +199,7 @@ func (c *CheatsSection) HandleBack() bool {
 // Build creates the page: the form when one is open, otherwise the
 // cheat lists
 func (c *CheatsSection) Build(focus types.FocusManager) *widget.Container {
+	c.followSelection()
 	c.focus = focus
 	c.zones = c.zones[:0]
 	page := widgets.FillContainer()
@@ -190,6 +242,9 @@ func (c *CheatsSection) buildLists(focus types.FocusManager, content *widget.Con
 	content.AddChild(c.buildAddRow(focus))
 
 	content.AddChild(widgets.SectionHeader("Database Cheats"))
+	if label := c.fileLabel(); label != "" {
+		content.AddChild(widgets.NoticeText("For " + label))
+	}
 	if c.set.Master != nil {
 		content.AddChild(widgets.NoticeText(masterNotice))
 	}

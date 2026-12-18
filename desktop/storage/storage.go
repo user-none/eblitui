@@ -205,6 +205,87 @@ func GetGameSaveDir(gameID string) (string, error) {
 	return filepath.Join(savesDir, gameID), nil
 }
 
+// Battery save file names
+const (
+	// cartSaveName is a cartridge's battery save, kept with the dump's
+	// save states. A file without a usable CRC-32 also uses it.
+	cartSaveName = "cart.srm"
+	// systemSaveName is a disc system's internal backup memory, shared by
+	// every disc of the entry, as the console's memory is shared by the
+	// games played on it
+	systemSaveName = "system.srm"
+)
+
+// SaveLocation is where the saves of one of an entry's files are kept:
+// Dir holds its save states and resume state, SavePath is its battery
+// save.
+type SaveLocation struct {
+	Dir      string
+	SavePath string
+}
+
+// SaveLocation returns where the saves of the entry's file at index i of
+// its discs (disc) or cartridges are kept. A save state is only valid for
+// the exact dump, so a file with a CRC-32 keeps its save states in a
+// folder for its CRC-32 under the entry key's save directory. A
+// cartridge's battery save is kept with them; a disc's battery save is the
+// system's internal memory, kept once for the entry so every disc of a game
+// sees it. A file without a usable CRC-32 (8 lower case hex digits), such
+// as one not scanned since its library was upgraded, keeps both in the save
+// directory of its own game ID. An unclean entry key or file ID is an
+// error.
+func (g *GameEntry) SaveLocation(disc bool, i int) (SaveLocation, error) {
+	crc := ""
+	switch {
+	case disc && i >= 0 && i < len(g.Discs):
+		crc = g.Discs[i].CRC32
+	case !disc && i >= 0 && i < len(g.Carts):
+		crc = g.Carts[i].CRC32
+	}
+	if !validCRC32(crc) {
+		dir, err := GetGameSaveDir(g.FileID(disc, i))
+		if err != nil {
+			return SaveLocation{}, err
+		}
+		return SaveLocation{Dir: dir, SavePath: filepath.Join(dir, cartSaveName)}, nil
+	}
+	keyDir, err := GetGameSaveDir(g.GameID)
+	if err != nil {
+		return SaveLocation{}, err
+	}
+	loc := SaveLocation{Dir: filepath.Join(keyDir, crc)}
+	if disc {
+		loc.SavePath = filepath.Join(keyDir, systemSaveName)
+	} else {
+		loc.SavePath = filepath.Join(loc.Dir, cartSaveName)
+	}
+	return loc, nil
+}
+
+// SelectedSaveLocation returns where the saves of the entry's selected
+// file are kept: its selected disc when it has discs, otherwise its
+// selected cartridge (see SaveLocation).
+func (g *GameEntry) SelectedSaveLocation() (SaveLocation, error) {
+	if len(g.Discs) > 0 {
+		return g.SaveLocation(true, g.SelectedDiscIndex())
+	}
+	return g.SaveLocation(false, g.SelectedCartIndex())
+}
+
+// validCRC32 reports whether crc is a CRC-32 as the scanner stores it, 8
+// lower case hex digits, and so safe to use as a folder name
+func validCRC32(crc string) bool {
+	if len(crc) != 8 {
+		return false
+	}
+	for _, c := range crc {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // GetGameArtworkDir returns the directory holding a game's artwork images.
 // An empty or unclean game ID is an error.
 func GetGameArtworkDir(gameID string) (string, error) {

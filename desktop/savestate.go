@@ -16,7 +16,8 @@ import (
 // SaveStateManager handles save state operations
 type SaveStateManager struct {
 	currentSlot  int
-	gameID       string
+	gameID       string               // the library entry's key: its settings hold the slot
+	loc          storage.SaveLocation // where the saves of the file being run are kept
 	notification *Notification
 }
 
@@ -28,10 +29,13 @@ func NewSaveStateManager(notification *Notification) *SaveStateManager {
 	}
 }
 
-// SetGame sets the current game for save states
-// Restores the last-used slot from the game's settings file
-func (m *SaveStateManager) SetGame(gameID string) {
+// SetGame sets the current game for save states: gameID is the library
+// entry's key and loc where the saves of the file being run are kept
+// (storage.GameEntry.SaveLocation). The last-used slot is restored from
+// the entry's settings file.
+func (m *SaveStateManager) SetGame(gameID string, loc storage.SaveLocation) {
 	m.gameID = gameID
+	m.loc = loc
 	m.currentSlot = 0
 	if gameID == "" {
 		return
@@ -89,13 +93,22 @@ func (m *SaveStateManager) persistSlot() {
 	}
 }
 
+// stateDir returns the folder the save states of the file being run are
+// kept in, or an error when SetGame was given no location
+func (m *SaveStateManager) stateDir() (string, error) {
+	if m.loc.Dir == "" {
+		return "", fmt.Errorf("no save location")
+	}
+	return m.loc.Dir, nil
+}
+
 // Save saves the current state to the current slot
 func (m *SaveStateManager) Save(saveStater coreif.SaveStater) error {
 	if m.gameID == "" {
 		return fmt.Errorf("no game set")
 	}
 
-	saveDir, err := storage.GetGameSaveDir(m.gameID)
+	saveDir, err := m.stateDir()
 	if err != nil {
 		return err
 	}
@@ -125,7 +138,7 @@ func (m *SaveStateManager) Load(saveStater coreif.SaveStater) error {
 		return fmt.Errorf("no game set")
 	}
 
-	saveDir, err := storage.GetGameSaveDir(m.gameID)
+	saveDir, err := m.stateDir()
 	if err != nil {
 		return err
 	}
@@ -162,7 +175,7 @@ func (m *SaveStateManager) SaveResume(saveStater coreif.SaveStater) error {
 		return fmt.Errorf("no game set")
 	}
 
-	saveDir, err := storage.GetGameSaveDir(m.gameID)
+	saveDir, err := m.stateDir()
 	if err != nil {
 		return err
 	}
@@ -185,7 +198,7 @@ func (m *SaveStateManager) ResumePath() (string, error) {
 		return "", fmt.Errorf("no game set")
 	}
 
-	saveDir, err := storage.GetGameSaveDir(m.gameID)
+	saveDir, err := m.stateDir()
 	if err != nil {
 		return "", err
 	}
@@ -198,7 +211,7 @@ func (m *SaveStateManager) LoadResume(saveStater coreif.SaveStater) error {
 		return fmt.Errorf("no game set")
 	}
 
-	saveDir, err := storage.GetGameSaveDir(m.gameID)
+	saveDir, err := m.stateDir()
 	if err != nil {
 		return err
 	}
@@ -219,7 +232,7 @@ func (m *SaveStateManager) HasResumeState() bool {
 		return false
 	}
 
-	saveDir, err := storage.GetGameSaveDir(m.gameID)
+	saveDir, err := m.stateDir()
 	if err != nil {
 		return false
 	}
@@ -229,7 +242,8 @@ func (m *SaveStateManager) HasResumeState() bool {
 	return err == nil
 }
 
-// SaveSRAM saves the cartridge SRAM
+// SaveSRAM saves the battery save: the cartridge SRAM, or a disc system's
+// internal memory
 func (m *SaveStateManager) SaveSRAM(batterySaver coreif.BatterySaver) error {
 	if m.gameID == "" {
 		return fmt.Errorf("no game set")
@@ -239,16 +253,13 @@ func (m *SaveStateManager) SaveSRAM(batterySaver coreif.BatterySaver) error {
 		return nil
 	}
 
-	saveDir, err := storage.GetGameSaveDir(m.gameID)
-	if err != nil {
-		return err
+	if m.loc.SavePath == "" {
+		return fmt.Errorf("no save location")
 	}
-
-	sramPath := filepath.Join(saveDir, "cart.srm")
-	return storage.AtomicWriteFile(sramPath, batterySaver.GetSRAM())
+	return storage.AtomicWriteFile(m.loc.SavePath, batterySaver.GetSRAM())
 }
 
-// LoadSRAM loads the cartridge SRAM
+// LoadSRAM loads the battery save (see SaveSRAM)
 func (m *SaveStateManager) LoadSRAM(batterySaver coreif.BatterySaver) error {
 	if m.gameID == "" {
 		return nil
@@ -258,14 +269,11 @@ func (m *SaveStateManager) LoadSRAM(batterySaver coreif.BatterySaver) error {
 		return nil
 	}
 
-	saveDir, err := storage.GetGameSaveDir(m.gameID)
-	if err != nil {
+	if m.loc.SavePath == "" {
 		return nil
 	}
 
-	sramPath := filepath.Join(saveDir, "cart.srm")
-
-	data, err := os.ReadFile(sramPath)
+	data, err := os.ReadFile(m.loc.SavePath)
 	if err != nil {
 		return nil // No SRAM file is OK
 	}

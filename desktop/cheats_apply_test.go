@@ -229,6 +229,11 @@ type romEmulator struct {
 	cheatROM
 }
 
+// cartLaunch returns a launch of the one cartridge of the game key
+func cartLaunch(key string) *gameLaunch {
+	return &gameLaunch{gameID: key, game: &storage.GameEntry{GameID: key, Carts: []storage.GameCart{{File: "game.bin"}}}}
+}
+
 // fixedCheats serves one game's cheats
 type fixedCheats struct{ gc content.GameCheats }
 
@@ -247,12 +252,12 @@ func TestLoadCheatsWritesROMAndKeepsRAM(t *testing.T) {
 	gm := &GameplayManager{
 		cheatSystem:  cheats.SystemMegaDrive,
 		cheatSpaces:  cheats.SpaceSet(cheats.SpaceBus, cheats.SpaceFlat, cheats.SpaceROM),
-		cheatsSource: fixedCheats{content.GameCheats{Cheats: []content.GameCheat{{Name: "Database", Code: "000200:4E71"}}}},
+		cheatsSource: fixedCheats{content.GameCheats{Sets: []content.CheatSet{{GameGenie: []content.GameCheat{{Name: "Database", Code: "000200:4E71"}}}}}},
 		systemInfo:   coreif.SystemInfo{BigEndianMemory: true},
 	}
 	emu := &romEmulator{cheatROM: cheatROM{rom: make([]byte, 0x400)}}
 
-	engine := gm.loadCheats("MK-1079-00", emu)
+	engine := gm.loadCheats(cartLaunch("MK-1079-00"), emu)
 
 	// Custom cheats are written first, so the database cheat wins
 	if emu.rom[0x200] != 0x4E || emu.rom[0x201] != 0x71 {
@@ -273,15 +278,18 @@ func TestLoadCheatsAppliesRequiredMasterCode(t *testing.T) {
 	gm := &GameplayManager{
 		cheatSystem: cheats.SystemMegaDrive,
 		cheatSpaces: cheats.SpaceSet(cheats.SpaceBus, cheats.SpaceFlat, cheats.SpaceROM),
-		cheatsSource: fixedCheats{content.GameCheats{MasterCode: "000200:6002", MasterCodeRequired: true, Cheats: []content.GameCheat{
-			{Name: "ROM", Code: "000300:4E71"},
-			{Name: "RAM", Code: "FFFE5E:0001"},
-		}}},
+		cheatsSource: fixedCheats{content.GameCheats{
+			MasterCodes: []content.MasterCode{{Code: "000200:6002", Required: true}},
+			Sets: []content.CheatSet{{ActionReplay: []content.GameCheat{
+				{Name: "ROM", Code: "000300:4E71"},
+				{Name: "RAM", Code: "FFFE5E:0001"},
+			}}},
+		}},
 		systemInfo: coreif.SystemInfo{BigEndianMemory: true},
 	}
 
 	emu := &romEmulator{cheatROM: cheatROM{rom: make([]byte, 0x400)}}
-	gm.loadCheats("T-83096-00", emu)
+	gm.loadCheats(cartLaunch("T-83096-00"), emu)
 	if emu.rom[0x200] != 0x60 || emu.rom[0x201] != 0x02 || emu.rom[0x300] != 0x4E {
 		t.Errorf("ROM cheat on: master %02X%02X, cheat %02X; want 6002 and 4E", emu.rom[0x200], emu.rom[0x201], emu.rom[0x300])
 	}
@@ -292,7 +300,7 @@ func TestLoadCheatsAppliesRequiredMasterCode(t *testing.T) {
 		t.Fatalf("SaveGameSettings: %v", err)
 	}
 	emu = &romEmulator{cheatROM: cheatROM{rom: make([]byte, 0x400)}}
-	if e := gm.loadCheats("T-83096-00", emu); e == nil {
+	if e := gm.loadCheats(cartLaunch("T-83096-00"), emu); e == nil {
 		t.Fatal("RAM cheat on: no engine")
 	}
 	if emu.rom[0x200] != 0 || emu.rom[0x201] != 0 {

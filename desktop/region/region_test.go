@@ -9,32 +9,69 @@ import (
 )
 
 func TestCode(t *testing.T) {
-	for name, want := range map[string]string{
-		"USA": US, "Germany": EU, "Australia": EU, "Japan": JP,
-		"Korea": "", "Taiwan": "", "Brazil": "", "Nowhere": "", "": "",
+	for code, want := range map[string]string{
+		"us": US, "de": EU, "uk": EU, "au": EU, "eu": EU, "jp": JP,
+		"kr": "", "tw": "", "br": "", "asia": "", World: "",
+		"USA": "", "Germany": "", "": "",
 	} {
-		if got := Code(name); got != want {
-			t.Errorf("Code(%q) = %q, want %q", name, got, want)
+		if got := Code(code); got != want {
+			t.Errorf("Code(%q) = %q, want %q", code, got, want)
 		}
 	}
 }
 
 func TestCodes(t *testing.T) {
 	for _, tc := range []struct {
-		names []string
-		want  []string
+		regions []string
+		want    []string
 	}{
-		{[]string{"Japan"}, []string{JP}},
-		{[]string{"Germany", "USA", "Europe"}, []string{EU, US}},
-		{[]string{"Japan", "France"}, []string{JP, EU}},
-		{[]string{"Japan", "USA", "Europe"}, []string{JP, US, EU}},
-		{[]string{"USA", "Brazil", "Europe"}, []string{US, EU}},
-		{[]string{"USA", "Brazil", "Korea"}, []string{US}},
-		{[]string{"Korea", "Taiwan"}, nil},
+		{[]string{"jp"}, []string{JP}},
+		{[]string{"de", "us", "eu"}, []string{EU, US}},
+		{[]string{"jp", "fr"}, []string{JP, EU}},
+		{[]string{"jp", "us", "eu"}, []string{JP, US, EU}},
+		{[]string{"us", "br", "eu"}, []string{US, EU}},
+		{[]string{"us", "br", "kr"}, []string{US}},
+		{[]string{"kr", "tw"}, nil},
+		{[]string{World}, nil},
 		{nil, nil},
 	} {
-		if got := Codes(tc.names); !slices.Equal(got, tc.want) {
-			t.Errorf("Codes(%v) = %v, want %v", tc.names, got, tc.want)
+		if got := Codes(tc.regions); !slices.Equal(got, tc.want) {
+			t.Errorf("Codes(%v) = %v, want %v", tc.regions, got, tc.want)
+		}
+	}
+}
+
+func TestFromName(t *testing.T) {
+	for name, want := range map[string]string{
+		"USA": US, "Europe": EU, "Japan": JP, "World": World,
+		"Germany": "de", "UK": "uk", "Australia": "au", "Korea": "kr",
+		"Brazil": "br", "Asia": "asia",
+		"Atlantis": "", "usa": "", "us": "", "": "",
+	} {
+		if got := FromName(name); got != want {
+			t.Errorf("FromName(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestMetadataNames(t *testing.T) {
+	for _, tc := range []struct {
+		codes []string
+		want  string
+	}{
+		{[]string{US, EU}, "USA, Europe"},
+		{[]string{World}, "World"},
+		{[]string{JP, "de", "br", "asia"}, "Japan, Germany, Brazil, Asia"},
+		{[]string{"xx"}, "xx"},
+		{nil, ""},
+	} {
+		if got := MetadataNames(tc.codes); got != tc.want {
+			t.Errorf("MetadataNames(%v) = %q, want %q", tc.codes, got, tc.want)
+		}
+	}
+	for code, name := range regionNames {
+		if got := FromName(name); got != code {
+			t.Errorf("FromName(MetadataName(%q)) = %q, want %q", code, got, code)
 		}
 	}
 }

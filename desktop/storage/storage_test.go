@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -820,8 +821,9 @@ func TestLibraryDefaultSortOrder(t *testing.T) {
 }
 
 func TestMigrateLibraryVersion2(t *testing.T) {
-	// Version 2 entries keep their user data, take GameID from the map key,
-	// and lose the dropped metadata fields when the library is saved.
+	// A version 2 library is brought to version 3 and written before
+	// ErrNeedsUpgrade is returned: entries keep their user data, take
+	// GameID from the map key, and lose the dropped metadata fields.
 	useTempDataDir(t)
 	path, err := GetLibraryPath()
 	if err != nil {
@@ -835,37 +837,34 @@ func TestMigrateLibraryVersion2(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	lib, err := LoadLibrary()
-	if err != nil {
-		t.Fatalf("LoadLibrary: %v", err)
-	}
-	if lib.data.Version != libraryVersion {
-		t.Errorf("version = %d, want %d", lib.data.Version, libraryVersion)
-	}
-	g, ok := lib.Game("T-14310G")
-	if !ok || g.GameID != "T-14310G" || !g.Favorite || g.PlayTimeSeconds != 60 || len(g.Discs) != 1 {
-		t.Fatalf("migrated entry = %+v", g)
+	if _, err := LoadLibrary(); !errors.Is(err, ErrNeedsUpgrade) {
+		t.Fatalf("LoadLibrary error = %v, want ErrNeedsUpgrade", err)
 	}
 
-	lib.Flush()
-	saved, err := os.ReadFile(path)
+	var saved libraryData
+	if err := ReadJSON(path, &saved); err != nil {
+		t.Fatalf("ReadJSON: %v", err)
+	}
+	if saved.Version != 3 {
+		t.Errorf("written version = %d, want 3", saved.Version)
+	}
+	g := saved.Games["T-14310G"]
+	if g == nil || g.GameID != "T-14310G" || !g.Favorite || g.PlayTimeSeconds != 60 || len(g.Discs) != 1 {
+		t.Fatalf("written entry = %+v", g)
+	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
 	for _, field := range []string{`"crc32"`, `"displayName"`, `"region"`, `"developer"`} {
-		if containsSub(string(saved), field) {
-			t.Errorf("saved library still has %s: %s", field, saved)
+		if containsSub(string(raw), field) {
+			t.Errorf("written library still has %s: %s", field, raw)
 		}
-	}
-	if !containsSub(string(saved), `"gameId": "T-14310G"`) {
-		t.Errorf("saved library lacks gameId: %s", saved)
 	}
 }
 
 func TestLoadLibraryVersion3(t *testing.T) {
-	// A version 3 disc library loads unchanged. A cartridge entry with the
-	// single file field of earlier builds loads with no carts and keeps
-	// its user data; a scan fills its carts again.
+	// A version 3 library returns ErrNeedsUpgrade and is not changed
 	useTempDataDir(t)
 	path, err := GetLibraryPath()
 	if err != nil {
@@ -877,26 +876,70 @@ func TestLoadLibraryVersion3(t *testing.T) {
 	old := `{"version": 3, "games": {
 		"T-14310G": {"gameId": "T-14310G", "favorite": true, "playTimeSeconds": 60, "selectedDisc": 1,
 			"discs": [{"index": 0, "file": "/roms/d1.chd", "name": "(Disc 1)"}, {"index": 1, "file": "/roms/d2.chd", "name": "(Disc 2)"}]},
-		"00001051-00": {"gameId": "00001051-00", "file": "/roms/Sonic The Hedgehog 2 (World).7z", "playTimeSeconds": 30}}}`
+		"0123abcd": {"gameId": "0123abcd", "file": "/roms/Sonic The Hedgehog 2 (World).7z", "playTimeSeconds": 30}}}`
 	if err := os.WriteFile(path, []byte(old), 0o644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
+	if _, err := LoadLibrary(); !errors.Is(err, ErrNeedsUpgrade) {
+		t.Fatalf("LoadLibrary error = %v, want ErrNeedsUpgrade", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(after) != old {
+		t.Errorf("version 3 library was rewritten: %s", after)
+	}
+}
+
+func TestLoadLibraryIgnoresConsoleID(t *testing.T) {
+	// The consoleID field of older files loads and is ignored
+	useTempDataDir(t)
+	path, err := GetLibraryPath()
+	if err != nil {
+		t.Fatalf("GetLibraryPath: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	data := `{"version": 4, "games": {"T-1": {"gameId": "T-1", "consoleID": 39, "playTimeSeconds": 5,
+		"discs": [{"index": 0, "file": "/roms/d.chd", "name": "", "id": "T-1"}]}}}`
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
 	lib, err := LoadLibrary()
 	if err != nil {
 		t.Fatalf("LoadLibrary: %v", err)
 	}
-	if lib.data.Version != libraryVersion || libraryVersion != 3 {
-		t.Errorf("version = %d (current %d), want 3", lib.data.Version, libraryVersion)
+	if g, ok := lib.Game("T-1"); !ok || g.PlayTimeSeconds != 5 {
+		t.Errorf("entry = %+v, want it loaded", g)
 	}
-	d, ok := lib.Game("T-14310G")
-	if !ok || !d.Favorite || d.PlayTimeSeconds != 60 || d.SelectedDisc != 1 || len(d.Discs) != 2 ||
-		d.Discs[1].File != "/roms/d2.chd" || d.Carts != nil {
-		t.Errorf("disc entry = %+v, want unchanged", d)
+}
+
+func TestWriteLibrary(t *testing.T) {
+	useTempDataDir(t)
+	dirs := []ScanDirectory{{Path: "/roms", Recursive: true}}
+	games := map[string]*GameEntry{"game": {GameID: "game", Favorite: true,
+		Discs: []GameDisc{{Index: 0, File: "/roms/d.chd", ID: "T-1", CRC32: "0123abcd"}}}}
+	if err := WriteLibrary(dirs, []string{"/roms/skip"}, games); err != nil {
+		t.Fatalf("WriteLibrary: %v", err)
 	}
-	c, ok := lib.Game("00001051-00")
-	if !ok || c.PlayTimeSeconds != 30 || c.Carts != nil {
-		t.Errorf("cartridge entry = %+v, want user data kept and no carts", c)
+	lib, err := LoadLibrary()
+	if err != nil {
+		t.Fatalf("LoadLibrary: %v", err)
+	}
+	if lib.data.Version != libraryVersion {
+		t.Errorf("version = %d, want %d", lib.data.Version, libraryVersion)
+	}
+	if got := lib.ScanDirectories(); len(got) != 1 || got[0] != dirs[0] {
+		t.Errorf("scan directories = %v", got)
+	}
+	if got := lib.ExcludedPaths(); len(got) != 1 || got[0] != "/roms/skip" {
+		t.Errorf("excluded paths = %v", got)
+	}
+	if g, ok := lib.Game("game"); !ok || !g.Favorite || len(g.Discs) != 1 || g.Discs[0].CRC32 != "0123abcd" {
+		t.Errorf("game = %+v", g)
 	}
 }
 
@@ -1098,8 +1141,8 @@ func TestMigrateSaveSlotsSkipsInvalidKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := LoadLibrary(); err != nil {
-		t.Fatalf("LoadLibrary: %v", err)
+	if _, err := LoadLibrary(); !errors.Is(err, ErrNeedsUpgrade) {
+		t.Fatalf("LoadLibrary error = %v, want ErrNeedsUpgrade", err)
 	}
 
 	settings, err := LoadGameSettings("T-1")
@@ -1204,5 +1247,77 @@ func TestAddExcludedPathDuplicate(t *testing.T) {
 
 	if len(lib.ExcludedPaths()) != 1 {
 		t.Errorf("duplicate should be ignored, got %d", len(lib.ExcludedPaths()))
+	}
+}
+
+// TestGameSaveLocation tests where a file's saves are kept: a cartridge's
+// states and battery save in a folder for its CRC-32 under the entry key,
+// a disc's states in a folder for its CRC-32 and the system save shared
+// by the entry, and a row without a usable CRC-32 in the folder of its own
+// game ID.
+func TestGameSaveLocation(t *testing.T) {
+	useTempDataDir(t)
+	saves, err := GetSavesDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	carts := &GameEntry{GameID: "zero-wing", Carts: []GameCart{
+		{ID: "MK-1138-50", CRC32: "89b744a3"},
+		{ID: "T-40023-00", CRC32: "7e203d2b"},
+		{ID: "T-40023-00"},
+		{ID: "T-40023-00", CRC32: "../../x"},
+		{ID: "T-40023-00", CRC32: "7E203D2B"},
+	}}
+	discs := &GameEntry{GameID: "enemy-zero", Discs: []GameDisc{
+		{Index: 0, ID: "T-5103G", CRC32: "aaaaaaaa"},
+		{Index: 1, ID: "T-5103G", CRC32: "bbbbbbbb"},
+		{Index: 2, ID: "T-5103G"},
+	}}
+	tests := []struct {
+		name string
+		game *GameEntry
+		disc bool
+		i    int
+		dir  string
+		save string
+	}{
+		{"cart", carts, false, 0, "zero-wing/89b744a3", "zero-wing/89b744a3/cart.srm"},
+		{"cart with the same ID", carts, false, 1, "zero-wing/7e203d2b", "zero-wing/7e203d2b/cart.srm"},
+		{"cart without CRC", carts, false, 2, "T-40023-00", "T-40023-00/cart.srm"},
+		{"cart with unsafe CRC", carts, false, 3, "T-40023-00", "T-40023-00/cart.srm"},
+		{"cart with upper case CRC", carts, false, 4, "T-40023-00", "T-40023-00/cart.srm"},
+		{"disc 1", discs, true, 0, "enemy-zero/aaaaaaaa", "enemy-zero/system.srm"},
+		{"disc 2", discs, true, 1, "enemy-zero/bbbbbbbb", "enemy-zero/system.srm"},
+		{"disc without CRC", discs, true, 2, "T-5103G", "T-5103G/cart.srm"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			loc, err := tt.game.SaveLocation(tt.disc, tt.i)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := filepath.Join(saves, filepath.FromSlash(tt.dir)); loc.Dir != want {
+				t.Errorf("Dir = %q, want %q", loc.Dir, want)
+			}
+			if want := filepath.Join(saves, filepath.FromSlash(tt.save)); loc.SavePath != want {
+				t.Errorf("SavePath = %q, want %q", loc.SavePath, want)
+			}
+		})
+	}
+
+	// The selected file's location follows the selected disc or cartridge
+	carts.SelectedCart = 1
+	if loc, err := carts.SelectedSaveLocation(); err != nil || loc.Dir != filepath.Join(saves, "zero-wing", "7e203d2b") {
+		t.Errorf("selected cart location = %+v, %v", loc, err)
+	}
+	discs.SelectedDisc = 1
+	if loc, err := discs.SelectedSaveLocation(); err != nil || loc.Dir != filepath.Join(saves, "enemy-zero", "bbbbbbbb") {
+		t.Errorf("selected disc location = %+v, %v", loc, err)
+	}
+
+	// An unclean entry key is an error, as for GetGameSaveDir
+	bad := &GameEntry{GameID: "..", Carts: []GameCart{{ID: "T-1", CRC32: "89b744a3"}}}
+	if loc, err := bad.SaveLocation(false, 0); err == nil {
+		t.Errorf("unclean key location = %+v, want error", loc)
 	}
 }

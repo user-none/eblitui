@@ -63,6 +63,9 @@ type exprCtx struct {
 // validateRuleset implements the validation checklist in FORMAT.md over a
 // ruleset, whether it came from the parser or was built programmatically.
 func validateRuleset(rs *Ruleset) error {
+	if err := validateVariants(rs.Variants); err != nil {
+		return err
+	}
 	names := make(map[string]declInfo)
 	for i := range rs.Watches {
 		v := &rs.Watches[i]
@@ -156,6 +159,12 @@ func validateRuleset(rs *Ruleset) error {
 			return errf(d.Line, "duplicate name %q", d.Name)
 		}
 		names[d.Name] = declInfo{line: d.Line, defIndex: i}
+	}
+	for i := range rs.Variants {
+		v := &rs.Variants[i]
+		if _, dup := names[v.Name]; dup {
+			return errf(v.Line, "variant %q has the name of a watch, const, event, or def", v.Name)
+		}
 	}
 
 	for i := range rs.Events {

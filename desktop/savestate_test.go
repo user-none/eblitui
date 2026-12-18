@@ -27,12 +27,12 @@ func (f fakeSaveCore) SetSRAM([]byte)             {}
 // failed write.
 func TestSaveFilesWrittenWhole(t *testing.T) {
 	useTempDataDir(t)
-	m := NewSaveStateManager(nil)
-	m.SetGame("T-1")
 	dir, err := storage.GetGameSaveDir("T-1")
 	if err != nil {
 		t.Fatal(err)
 	}
+	m := NewSaveStateManager(nil)
+	m.SetGame("T-1", storage.SaveLocation{Dir: dir, SavePath: filepath.Join(dir, "cart.srm")})
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -141,9 +141,96 @@ func TestSetGameNoGameResetsSlot(t *testing.T) {
 	}
 
 	// SetGame with no game resets to 0 without reading any file
-	m.SetGame("")
+	m.SetGame("", storage.SaveLocation{})
 	if m.GetCurrentSlot() != 0 {
 		t.Errorf("expected slot 0 with no game, got %d", m.GetCurrentSlot())
+	}
+}
+
+// TestSaveAtLocation tests that saves are kept at the location SetGame is
+// given, the dump's own folder, while the slot comes from the entry's
+// settings: another dump of the entry is not written, and a disc's battery
+// save is the system save shared by the entry.
+func TestSaveAtLocation(t *testing.T) {
+	useTempDataDir(t)
+	settings := &storage.GameSettingsFile{}
+	settings.SaveStates.Slot = 4
+	if err := storage.SaveGameSettings("game", settings); err != nil {
+		t.Fatal(err)
+	}
+	entry := &storage.GameEntry{GameID: "game", Carts: []storage.GameCart{
+		{ID: "T-1", CRC32: "11111111"},
+		{ID: "T-1", CRC32: "22222222"},
+	}}
+	loc, err := entry.SaveLocation(false, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewSaveStateManager(nil)
+	m.SetGame("game", loc)
+	if m.GetCurrentSlot() != 4 {
+		t.Errorf("slot = %d, want the entry's slot 4", m.GetCurrentSlot())
+	}
+	core := fakeSaveCore{state: []byte("state"), sram: []byte("rev save")}
+	if err := m.SaveSRAM(core); err != nil {
+		t.Fatalf("SaveSRAM: %v", err)
+	}
+	if err := m.Save(core); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if got, err := os.ReadFile(loc.SavePath); err != nil || string(got) != "rev save" {
+		t.Errorf("cart.srm = %q, %v; want the dump's save", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(loc.Dir, "state-4.state")); err != nil {
+		t.Errorf("slot 4 state: %v", err)
+	}
+	other, err := entry.SaveLocation(false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(other.Dir); !os.IsNotExist(err) {
+		t.Errorf("other dump's folder written: %v", err)
+	}
+
+	discs := &storage.GameEntry{GameID: "game", Discs: []storage.GameDisc{
+		{Index: 0, ID: "T-2", CRC32: "33333333"},
+		{Index: 1, ID: "T-2", CRC32: "44444444"},
+	}}
+	loc1, err := discs.SaveLocation(true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetGame("game", loc1)
+	if err := m.SaveSRAM(fakeSaveCore{sram: []byte("system")}); err != nil {
+		t.Fatalf("SaveSRAM: %v", err)
+	}
+	loc2, err := discs.SaveLocation(true, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loc2.SavePath != loc1.SavePath {
+		t.Errorf("disc 2 save %q, want disc 1's %q", loc2.SavePath, loc1.SavePath)
+	}
+	if got, err := os.ReadFile(loc2.SavePath); err != nil || string(got) != "system" {
+		t.Errorf("system.srm = %q, %v; want the shared save", got, err)
+	}
+}
+
+// TestSaveWithoutLocation tests that a game set without a save location
+// reports errors instead of writing anywhere
+func TestSaveWithoutLocation(t *testing.T) {
+	useTempDataDir(t)
+	m := NewSaveStateManager(nil)
+	m.SetGame("game", storage.SaveLocation{})
+	core := fakeSaveCore{state: []byte("state"), sram: []byte("sram")}
+	if err := m.Save(core); err == nil {
+		t.Error("Save without a location succeeded")
+	}
+	if err := m.SaveSRAM(core); err == nil {
+		t.Error("SaveSRAM without a location succeeded")
+	}
+	if m.HasResumeState() {
+		t.Error("resume state reported without a location")
 	}
 }
 

@@ -79,9 +79,15 @@ func (lib *Library) Flush() {
 	}
 }
 
+// ErrNeedsUpgrade is returned by LoadLibrary for a version 3 library,
+// which is upgraded to version 4 by a full scan before it can be used.
+var ErrNeedsUpgrade = errors.New("library needs the version 4 upgrade")
+
 // LoadLibrary loads the library from library.json. If the file doesn't
 // exist, it returns an empty library that is saved on its first change.
-// If the file is corrupted, it returns an error.
+// If the file is corrupted, it returns an error. A library of version 0 to
+// 2 is brought to version 3 and written; a version 3 library returns
+// ErrNeedsUpgrade.
 func LoadLibrary() (*Library, error) {
 	path, err := GetLibraryPath()
 	if err != nil {
@@ -100,12 +106,22 @@ func LoadLibrary() (*Library, error) {
 		data.Games = make(map[string]*GameEntry)
 	}
 
-	// Apply any migration for older library versions, saving the result so
-	// the migration runs once
-	migrated := migrateLibrary(&data, path)
-
-	// Silently fix invalid game entry fields
+	// Silently fix invalid game entry fields; the migration relies on
+	// each entry's GameID matching its key
 	sanitizeGameEntries(data.Games)
+
+	// Apply any migration for older library versions, saving the result so
+	// the migration runs once. A library migrated to version 3 is written
+	// now, so the upgrade always reads a version 3 file.
+	migrated := migrateLibrary(&data, path)
+	if data.Version == upgradeVersion {
+		if migrated {
+			if err := AtomicWriteJSON(path, &data); err != nil {
+				return nil, err
+			}
+		}
+		return nil, ErrNeedsUpgrade
+	}
 
 	lib := newPersistedLibrary(data, path)
 	if migrated {
@@ -148,15 +164,23 @@ func CreateLibraryIfMissing() error {
 // moved per-game settings out of the library into per-game settings files.
 // Version 3 renamed each entry's key field from crc32 to gameId and dropped
 // the metadata fields, which now come from the core's metadata provider.
-const libraryVersion = 3
+// Version 4 gave each cartridge and disc row the game ID its file carries
+// and grouped the files of a game into one entry: development builds and
+// every product of the game, under the game's key (a slug from its title
+// for a game with metadata), with the per-game user data moved to it.
+const libraryVersion = 4
 
-// migrateLibrary updates library contents loaded from path from an older
-// version to the current one and reports whether it changed anything.
-// Version 0 is treated as version 1. Version 1 kept each game's save slot
-// in the library under "settings"; it moves to the game's settings file.
-// Version 2 entries need no conversion: their dropped fields are not
-// decoded, and sanitizing sets each GameID from its map key; saving the
-// migrated library removes the old fields from the file.
+// upgradeVersion is the library version the version 4 upgrade (the
+// upgrade package) reads. The older versions are migrated to it.
+const upgradeVersion = 3
+
+// migrateLibrary updates library contents loaded from path from version 0
+// to 2 to version 3, the version the upgrade reads, and reports whether it
+// changed anything. Version 0 is treated as version 1. Version 1 kept each
+// game's save slot in the library under "settings"; it moves to the game's
+// settings file. Version 2 entries need no conversion: their dropped
+// fields are not decoded, and sanitizing sets each GameID from its map
+// key; writing the migrated library removes the old fields from the file.
 func migrateLibrary(data *libraryData, path string) bool {
 	migrated := false
 	if data.Version == 0 {
@@ -173,6 +197,22 @@ func migrateLibrary(data *libraryData, path string) bool {
 		migrated = true
 	}
 	return migrated
+}
+
+// WriteLibrary writes a version 4 library.json holding dirs, excluded and
+// games, atomically. The upgrade writes the library it built with it.
+func WriteLibrary(dirs []ScanDirectory, excluded []string, games map[string]*GameEntry) error {
+	path, err := GetLibraryPath()
+	if err != nil {
+		return err
+	}
+	data := defaultLibraryData()
+	data.ScanDirectories = append(data.ScanDirectories, dirs...)
+	data.ExcludedPaths = append(data.ExcludedPaths, excluded...)
+	for key, game := range games {
+		data.Games[key] = game
+	}
+	return AtomicWriteJSON(path, &data)
 }
 
 // migrateSaveSlots copies each game's version 1 save slot from the library

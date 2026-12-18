@@ -395,6 +395,35 @@ func TestDetailPlayableCartridge(t *testing.T) {
 	}
 }
 
+// TestDetailResumeFollowsSelectedDump tests that a resume state is offered
+// only for the dump it was saved from: two cartridges with the same game
+// ID keep their saves apart, so selecting the other one offers none.
+func TestDetailResumeFollowsSelectedDump(t *testing.T) {
+	useTempDataDir(t)
+	lib := storage.DefaultLibrary()
+	lib.AddGame(storage.GameEntry{GameID: "game", Carts: []storage.GameCart{
+		{File: "/roms/a.md", ID: "T-1", CRC32: "11111111"},
+		{File: "/roms/b.md", ID: "T-1", CRC32: "22222222"},
+	}})
+	s := NewDetailScreen(nil, lib, storage.DefaultConfig(), nil, 0, false, 0, 0, nil, true, nil)
+	s.SetGame("game")
+
+	loc, err := s.game.SaveLocation(false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.AtomicWriteFile(filepath.Join(loc.Dir, "resume.state"), []byte("state")); err != nil {
+		t.Fatal(err)
+	}
+	if !s.hasResumeState() {
+		t.Error("resume state of the selected cartridge not found")
+	}
+	s.game.SelectedCart = 1
+	if s.hasResumeState() {
+		t.Error("resume state of the other cartridge offered for the selected one")
+	}
+}
+
 func TestDetailOnExitWithoutGame(t *testing.T) {
 	s := NewDetailScreen(nil, storage.DefaultLibrary(), storage.DefaultConfig(), nil, 0, false, 0, 0, nil, true, nil)
 	s.OnExit() // nothing to release, must not panic

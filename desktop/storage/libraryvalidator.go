@@ -85,6 +85,15 @@ func sanitizeGameEntries(games map[string]*GameEntry) {
 		if game.Added < 0 {
 			game.Added = 0
 		}
+		// A file's game ID names its save directory, so it is cleaned
+		// like a key; one with nothing usable left falls back to the
+		// entry key.
+		for i := range game.Carts {
+			game.Carts[i].ID = CleanGameKey(game.Carts[i].ID)
+		}
+		for i := range game.Discs {
+			game.Discs[i].ID = CleanGameKey(game.Discs[i].ID)
+		}
 	}
 }
 

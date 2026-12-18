@@ -35,7 +35,7 @@ type Emulator struct {
 // ArtworkConfig is where an emulator's artwork is published.
 type ArtworkConfig struct {
 	// URL is the HTTPS base URL of the artwork site, which serves
-	// index.json, index.sig, and the images the index lists.
+	// index-v2.json, index-v2.sig, and the images the index lists.
 	URL string
 
 	// Keys are the public keys, as algorithm:base64, trusted to sign the

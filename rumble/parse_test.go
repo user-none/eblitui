@@ -7,7 +7,6 @@ import (
 
 // The two examples from FORMAT.md, verbatim. They must always parse.
 const minimalExample = `game: Bulk Slash
-gameid: T-14310G
 system: saturn
 ---
 
@@ -21,7 +20,6 @@ on deaths increased: pulse 1.0 600ms
 `
 
 const broadExample = `game: Sky Runner
-gameid: T-99901G
 system: saturn
 revision: 3
 ---
@@ -73,7 +71,6 @@ on rpm >= 0x1C00:
 `
 
 const bandedHoldExample = `game: Rally Dash
-gameid: T-99902G
 system: saturn
 ---
 
@@ -90,7 +87,6 @@ on surface == 3 and speed > 0      while racing: hold 0.25/0.6
 `
 
 const countdownExample = `game: Deep Diver
-gameid: T-99903G
 system: saturn
 ---
 
@@ -121,7 +117,6 @@ on dings increased while diving:               pulse 0/0.2 100ms
 `
 
 const perPlayerExample = `game: Tide Arena
-gameid: T-99904G
 system: saturn
 ---
 
@@ -156,7 +151,7 @@ on p2_hp decreased while ingame: pulse 0.6/0.3 200ms player 2
 
 func mustParse(t *testing.T, src string) *Ruleset {
 	t.Helper()
-	rs, err := parseSource([]byte(src))
+	rs, err := parseSource([]byte(src), "")
 	if err != nil {
 		t.Fatalf("parse failed: %v", err)
 	}
@@ -166,7 +161,7 @@ func mustParse(t *testing.T, src string) *Ruleset {
 func TestParseMinimalExample(t *testing.T) {
 	rs := mustParse(t, minimalExample)
 
-	want := Metadata{Game: "Bulk Slash", GameID: "T-14310G", System: "saturn", Revision: 1}
+	want := Metadata{Game: "Bulk Slash", System: "saturn", Revision: 1}
 	if rs.Metadata != want {
 		t.Fatalf("metadata = %+v, want %+v", rs.Metadata, want)
 	}
@@ -504,7 +499,7 @@ func TestParsePriorityErrors(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := parseSource([]byte(c.src))
+			_, err := parseSource([]byte(c.src), "")
 			if err == nil {
 				t.Fatalf("expected an error")
 			}
@@ -689,8 +684,8 @@ func TestParseMetadata(t *testing.T) {
 	}{
 		{
 			"all fields",
-			"game: Sky Runner\ngameid: T-99901G\nsystem: saturn\nrevision: 7\n---\nwatch x byte 1\n",
-			Metadata{Game: "Sky Runner", GameID: "T-99901G", System: "saturn", Revision: 7},
+			"game: Sky Runner\nsystem: saturn\nrevision: 7\n---\nwatch x byte 1\n",
+			Metadata{Game: "Sky Runner", System: "saturn", Revision: 7},
 		},
 		{
 			"colon in value",
@@ -699,8 +694,8 @@ func TestParseMetadata(t *testing.T) {
 		},
 		{
 			"no space after colon",
-			"gameid:T-99901G\n---\n",
-			Metadata{GameID: "T-99901G", Revision: 1},
+			"system:saturn\n---\n",
+			Metadata{System: "saturn", Revision: 1},
 		},
 		{
 			"quotes are part of the value",
@@ -714,8 +709,8 @@ func TestParseMetadata(t *testing.T) {
 		},
 		{
 			"comments and blanks in the block",
-			"# who\ngame: Sky Runner\n\n# what\ngameid: T-99901G\n---\n",
-			Metadata{Game: "Sky Runner", GameID: "T-99901G", Revision: 1},
+			"# who\ngame: Sky Runner\n\n# what\nsystem: saturn\n---\n",
+			Metadata{Game: "Sky Runner", System: "saturn", Revision: 1},
 		},
 		{
 			"empty block",
@@ -741,7 +736,7 @@ func TestParseMetadata(t *testing.T) {
 // A metadata key is reserved in statement position only, so it stays
 // available as a declared name.
 func TestParseMetadataKeysAreLegalNames(t *testing.T) {
-	src := "gameid: T-99901G\n---\n" +
+	src := "game: Sky Runner\n---\n" +
 		"watch system byte 0x100\n" +
 		"watch revision byte 0x101\n" +
 		"def game system == 1 and revision == 2\n" +
@@ -750,7 +745,7 @@ func TestParseMetadataKeysAreLegalNames(t *testing.T) {
 	if len(rs.Watches) != 2 || len(rs.Defs) != 1 || len(rs.Rules) != 1 {
 		t.Fatalf("counts: watches=%d defs=%d rules=%d", len(rs.Watches), len(rs.Defs), len(rs.Rules))
 	}
-	if rs.Metadata.GameID != "T-99901G" {
+	if rs.Metadata.Game != "Sky Runner" {
 		t.Fatalf("metadata = %+v", rs.Metadata)
 	}
 }
@@ -763,7 +758,8 @@ func TestParseErrors(t *testing.T) {
 	}{
 		{"unknown statement", "bogus 1 2\n", `line 1: unknown statement "bogus"`},
 		{"meta no terminator", "game: A\nwatch x byte 1\n", `line 1: metadata statement "game" must be inside a metadata block`},
-		{"meta after terminator", "---\nwatch x byte 1\ngameid: A-1\n", `line 3: metadata statement "gameid" must be inside a metadata block`},
+		{"meta after terminator", "---\nwatch x byte 1\nsystem: saturn\n", `line 3: metadata statement "system" must be inside a metadata block`},
+		{"gameid is not a metadata key", "gameid: T-1\n---\n", `unknown statement "gameid:"`},
 		{"meta without colon", "game Bulk Slash\n---\n", `line 1: metadata statement "game" needs a colon after the key`},
 		{"meta empty value", "game:\n---\n", "line 1: game has an empty value"},
 		{"meta continuation", "game: A\n   more\n---\n", "line 2: metadata statement does not continue"},
@@ -848,7 +844,7 @@ func TestParseErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := parseSource([]byte(tc.src))
+			_, err := parseSource([]byte(tc.src), "")
 			if err == nil {
 				t.Fatalf("expected error containing %q, got nil", tc.want)
 			}
@@ -861,7 +857,7 @@ func TestParseErrors(t *testing.T) {
 
 func TestParseDepthLimit(t *testing.T) {
 	deep := "def d " + strings.Repeat("(", 100) + "x == 1" + strings.Repeat(")", 100) + "\n"
-	if _, err := parseSource([]byte(deep)); err == nil || !strings.Contains(err.Error(), "nested too deeply") {
+	if _, err := parseSource([]byte(deep), ""); err == nil || !strings.Contains(err.Error(), "nested too deeply") {
 		t.Fatalf("err = %v", err)
 	}
 	ok := "watch x byte 1\ndef d " + strings.Repeat("(", 32) + "x == 1" + strings.Repeat(")", 32) + "\n"
@@ -876,7 +872,7 @@ func TestParseErrorLineNumbers(t *testing.T) {
 		"on h decreased:\n" +
 		"    pulse 1.0 100ms\n" +
 		"    cooldown 10ms cooldown 20ms\n"
-	_, err := parseSource([]byte(src))
+	_, err := parseSource([]byte(src), "")
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -932,7 +928,7 @@ func TestParsePointerAndKeyErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := parseSource([]byte(tc.src))
+			_, err := parseSource([]byte(tc.src), "")
 			if err == nil {
 				t.Fatalf("expected error containing %q, got nil", tc.want)
 			}

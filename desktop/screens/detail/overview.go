@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ebitenui/ebitenui/image"
 	"github.com/ebitenui/ebitenui/widget"
@@ -44,9 +45,9 @@ type OverviewSection struct {
 	game               *storage.GameEntry
 	files              storage.FileStatus // Which of the game's files are missing
 
-	// Achievement loading state. loadGen counts SetGame calls; a lookup
-	// started for an earlier game carries an older generation and its
-	// result is dropped.
+	// Achievement loading state. loadGen counts loadAchievements calls; a
+	// lookup started for an earlier game or selected file carries an older
+	// generation and its result is dropped.
 	achMu       sync.Mutex
 	loadGen     int
 	achLoading  bool
@@ -88,6 +89,16 @@ func NewOverviewSection(callback types.ScreenCallback, library *storage.Library,
 func (o *OverviewSection) SetGame(game *storage.GameEntry, files storage.FileStatus) {
 	o.game = game
 	o.files = files
+	o.loadAchievements()
+}
+
+// loadAchievements retires any lookup still running, resets the
+// achievement state and, when logged in, starts loading the achievement
+// progress of the game's selected file. A Japanese and an English release
+// can have different achievement sets, so it runs again whenever the
+// selected disc or cartridge changes.
+func (o *OverviewSection) loadAchievements() {
+	game, files := o.game, o.files
 
 	// Reset achievement state and retire any lookup still running
 	o.achMu.Lock()
@@ -105,9 +116,6 @@ func (o *OverviewSection) SetGame(game *storage.GameEntry, files storage.FileSta
 
 	// Copy what the lookup needs before handing it to the goroutine
 	req.consoleID = uint32(o.defaultConsoleID)
-	if game.ConsoleID != 0 {
-		req.consoleID = uint32(game.ConsoleID)
-	}
 	// A missing file is left empty so the lookup does not try to hash it
 	if !files.SelectedMissing(game) {
 		if len(game.Discs) > 0 {
@@ -254,20 +262,25 @@ func (o *OverviewSection) Build(focus types.FocusManager) *widget.Container {
 
 	md, hasMetadata := o.callback.GameMetadata(o.game.GameID)
 
-	// Title (with warning icon if missing)
-	titleText := o.callback.GameTitle(o.game)
+	// Title (with warning icon if missing). The build type has its own
+	// row, so the title is shown without it.
+	titleText := o.titleText(md, hasMetadata)
 	if o.files.Missing {
 		titleText = "[!] " + titleText
 	}
 	metadataContainer.AddChild(buildMetadataRow("Title", titleText, valueWidth))
-	if md.NativeTitle != "" {
-		metadataContainer.AddChild(buildMetadataRow("Native Title", md.NativeTitle, valueWidth))
+	if jt := metadata.JapaneseTitle(md); jt != "" {
+		metadataContainer.AddChild(buildMetadataRow("Japanese Title", jt, valueWidth))
+	}
+	if t := metadata.BuildType(md, o.game); t != "" {
+		metadataContainer.AddChild(buildMetadataRow("Build Type", t, valueWidth))
 	}
 
-	if id := o.gameID(md, hasMetadata); id != "" {
+	if id := o.gameID(); id != "" {
 		metadataContainer.AddChild(buildMetadataRow("Game ID", id, valueWidth))
 	}
-	metadataContainer.AddChild(buildMetadataRow("Region", regionText(md.Regions), valueWidth))
+	regions := metadata.Regions(md)
+	metadataContainer.AddChild(buildMetadataRow("Region", regionText(regions), valueWidth))
 
 	// Discs and Cartridges sections, shown when the game has more than one
 	// row. Each row is a focusable selection button; activating it only
@@ -276,8 +289,15 @@ func (o *OverviewSection) Build(focus types.FocusManager) *widget.Container {
 	// when its file is missing. With no prior selection the first row is
 	// selected by default.
 	if len(o.game.Discs) > 1 && !o.files.Missing {
+		// A row whose disc data the metadata lists by CRC-32 shows its
+		// release; any other row (unknown dump, translation, not hashed)
+		// shows its file name tags, as cartridges do
 		labels := make([]string, len(o.game.Discs))
 		for i, d := range o.game.Discs {
+			if label, ok := metadata.DiscLabel(md, d.CRC32, d.Index+1); ok {
+				labels[i] = label
+				continue
+			}
 			labels[i] = d.Name
 			if labels[i] == "" {
 				labels[i] = fmt.Sprintf("Disc %d", d.Index+1)
@@ -295,13 +315,20 @@ func (o *OverviewSection) Build(focus types.FocusManager) *widget.Container {
 				// with the library
 				o.library.SetSelectedDisc(o.game.GameID, i)
 				o.game.SelectedDisc = i
+				o.loadAchievements()
 			},
 		})
 	}
 	if len(o.game.Carts) > 1 && !o.files.Missing {
+		// A row the metadata lists by CRC-32 shows its release; any other
+		// row (unknown dump, hack, no metadata) shows its file name
 		labels := make([]string, len(o.game.Carts))
 		for i, c := range o.game.Carts {
-			labels[i] = c.Name()
+			label, ok := metadata.CartLabel(md, c.CRC32)
+			if !ok {
+				label = c.Name()
+			}
+			labels[i] = label
 		}
 		o.cartKeys = o.addSelectionList(metadataContainer, focus, selectionList{
 			header:   "Cartridges",
@@ -313,6 +340,7 @@ func (o *OverviewSection) Build(focus types.FocusManager) *widget.Container {
 			choose: func(i int) {
 				o.library.SetSelectedCart(o.game.GameID, i)
 				o.game.SelectedCart = i
+				o.loadAchievements()
 			},
 		})
 	}
@@ -320,9 +348,9 @@ func (o *OverviewSection) Build(focus types.FocusManager) *widget.Container {
 	// Production section
 	genre := strings.Join(md.Genres, ", ")
 	players := playersText(md.MaxPlayers, md.Cooperative)
-	released := metadata.FormatReleaseDate(md.ReleaseDate)
-	publisher := publisherText(md.Publisher, md.Regions)
-	ageRating := rating.Age(md.AgeRatings, md.Regions)
+	released := metadata.FormatReleaseDate(metadata.FirstReleaseDate(md))
+	publisher := strings.Join(metadata.PublisherNames(md), ", ")
+	ageRating := rating.Age(md.AgeRatings, regions)
 	hasProduction := md.Developer != "" || publisher != "" ||
 		genre != "" || players != "" || released != "" || ageRating != ""
 	if hasProduction {
@@ -347,8 +375,27 @@ func (o *OverviewSection) Build(focus types.FocusManager) *widget.Container {
 		}
 	}
 
+	// Versions section: one row per revision and region set of the finished
+	// game, with the products released as it
+	if rows := versionRows(md.Releases); len(rows) > 0 {
+		metadataContainer.AddChild(widgets.SectionHeader("Versions"))
+		for _, r := range rows {
+			metadataContainer.AddChild(buildMetadataRow(r[0], r[1], valueWidth))
+		}
+	}
+
+	// Pre-production Builds section: one row per pre-production release,
+	// its label and date, with a note for a build whose file is not in this
+	// entry
+	if builds := preproductionReleases(md.Releases); len(builds) > 0 {
+		metadataContainer.AddChild(widgets.SectionHeader("Pre-production Builds"))
+		for _, b := range builds {
+			metadataContainer.AddChild(buildMetadataRow(b.Label, buildText(b, o.metadataTitle), valueWidth))
+		}
+	}
+
 	// Critic Ratings section: one row per source
-	if critics := rating.Critic(md.CriticRatings, md.Regions); len(critics) > 0 {
+	if critics := rating.Critic(md.CriticRatings, regions); len(critics) > 0 {
 		metadataContainer.AddChild(widgets.SectionHeader("Critic Ratings"))
 		for _, r := range critics {
 			metadataContainer.AddChild(buildMetadataRow(r.Source, r.Score, valueWidth))
@@ -398,10 +445,11 @@ func (o *OverviewSection) Build(focus types.FocusManager) *widget.Container {
 		metadataContainer.AddChild(warningRow)
 	}
 
-	// Description: the game's description, wrapped, last on the page. Each
-	// line is its own text so the lines can be spaced apart; an empty line
-	// holds a space to keep its height.
-	if md.Overview != "" {
+	// Description: the game's description, else the English text on the
+	// back of its box (metadata.OverviewText), wrapped, last on the page.
+	// Each line is its own text so the lines can be spaced apart; an empty
+	// line holds a space to keep its height.
+	if overview := metadata.OverviewText(md); overview != "" {
 		metadataContainer.AddChild(widgets.SectionHeader("Description"))
 		overviewRow := widget.NewContainer(
 			widget.ContainerOpts.BackgroundImage(image.NewNineSliceColor(style.Surface)),
@@ -414,7 +462,7 @@ func (o *OverviewSection) Build(focus types.FocusManager) *widget.Container {
 				widget.WidgetOpts.LayoutData(widget.RowLayoutData{Stretch: true}),
 			),
 		)
-		for _, line := range style.WrapLines(md.Overview, *style.FontFace(), float64(metadataWidth-style.SmallSpacing*2)) {
+		for _, line := range style.WrapLines(overview, *style.FontFace(), float64(metadataWidth-style.SmallSpacing*2)) {
 			if line == "" {
 				line = " "
 			}
@@ -511,17 +559,127 @@ func (o *OverviewSection) addSelectionList(c *widget.Container, focus types.Focu
 	return keys
 }
 
-// gameID returns the Game ID to show: the metadata serial, else the game
-// key when it is a product number. A CRC32 key is not shown, so the result
-// is "" for a game keyed by CRC32 without a metadata serial.
-func (o *OverviewSection) gameID(md content.GameMetadata, hasMetadata bool) string {
-	switch {
-	case hasMetadata && md.Serial != "":
-		return md.Serial
-	case o.productKeys:
-		return o.game.GameID
+// gameID returns the Game ID to show: the game ID of the entry's selected
+// file when game IDs are product numbers, else "" (a CRC32 is not shown).
+func (o *OverviewSection) gameID() string {
+	if o.productKeys {
+		return o.game.SelectedFileID()
 	}
 	return ""
+}
+
+// titleText returns the Title row's value: the metadata title, without the
+// build type the library adds, or the library title when the metadata has
+// no title
+func (o *OverviewSection) titleText(md content.GameMetadata, hasMetadata bool) string {
+	if hasMetadata && md.Title != "" {
+		return md.Title
+	}
+	return o.callback.GameTitle(o.game)
+}
+
+// metadataTitle returns the metadata title of the game with ID id, or ""
+// when it has none
+func (o *OverviewSection) metadataTitle(id string) string {
+	md, ok := o.callback.GameMetadata(id)
+	if !ok {
+		return ""
+	}
+	return md.Title
+}
+
+// buildText returns a Pre-production Builds row's value: the build date
+// (buildDateText), followed by a note on the build's ID: "(ID of
+// <title>)" for a build with another game's ID, title giving that game's
+// title (the ID when it has none), "(shared ID)" or "(no ID)".
+func buildText(r content.Release, title func(id string) string) string {
+	date := buildDateText(r.BuildDate)
+	switch r.IDUse {
+	case content.IDUseReused:
+		owner := title(r.ID)
+		if owner == "" {
+			owner = r.ID
+		}
+		return date + " (ID of " + owner + ")"
+	case content.IDUsePlaceholder:
+		return date + " (shared ID)"
+	case content.IDUseNone:
+		return date + " (no ID)"
+	}
+	return date
+}
+
+// preproductionReleases returns the releases that are not the finished
+// game, in order
+func preproductionReleases(rs []content.Release) []content.Release {
+	var out []content.Release
+	for _, r := range rs {
+		if r.Content != content.ContentFinal {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// buildDateText returns a Builds row's value: the build date, such as
+// "May 26, 1995" for YYYY-MM-DD or "May 1995" for YYYY-MM, "Unknown" when
+// there is none, or the date as is otherwise (YYYY)
+func buildDateText(date string) string {
+	if date == "" {
+		return "Unknown"
+	}
+	if t, err := time.Parse("2006-01-02", date); err == nil {
+		return t.Format("Jan 2, 2006")
+	}
+	if t, err := time.Parse("2006-01", date); err == nil {
+		return t.Format("Jan 2006")
+	}
+	return date
+}
+
+// versionRows returns the Versions rows, label and value: one row for each
+// revision and set of regions of the finished game's releases, in order of
+// first appearance. The label is the revision, such as "Rev A", and the
+// value the labels of its releases followed by its regions, such as
+// "Retail, Virtual Console (USA, Europe)". The revision and the labels are
+// "Unknown" when the source does not record them.
+func versionRows(rs []content.Release) [][2]string {
+	type row struct {
+		revision string
+		regions  []string
+		labels   []string
+	}
+	var rows []*row
+	for _, r := range rs {
+		if r.Content != content.ContentFinal {
+			continue
+		}
+		i := slices.IndexFunc(rows, func(x *row) bool {
+			return x.revision == r.Revision && slices.Equal(x.regions, r.Regions)
+		})
+		if i < 0 {
+			rows = append(rows, &row{revision: r.Revision, regions: r.Regions})
+			i = len(rows) - 1
+		}
+		if r.Label != "" && !slices.Contains(rows[i].labels, r.Label) {
+			rows[i].labels = append(rows[i].labels, r.Label)
+		}
+	}
+	out := make([][2]string, 0, len(rows))
+	for _, x := range rows {
+		label, value := x.revision, strings.Join(x.labels, ", ")
+		if label == "" {
+			label = "Unknown"
+		}
+		if value == "" {
+			value = "Unknown"
+		}
+		if len(x.regions) > 0 {
+			value += " (" + region.MetadataNames(x.regions) + ")"
+		}
+		out = append(out, [2]string{label, value})
+	}
+	return out
 }
 
 // playersText returns the Players value: "1" or "1-n" for up to n players,
@@ -553,27 +711,6 @@ func regionText(regions []string) string {
 		return "Unknown"
 	}
 	return names
-}
-
-// publisherText lists a game's publisher names, comma separated, in the
-// order of the game's regions: each publisher is listed at the first of
-// its regions, and once. Only supported regions count, so a publisher for
-// any other region is left out.
-func publisherText(publishers []content.Publisher, regions []string) string {
-	var names []string
-	listed := make(map[int]bool, len(publishers))
-	for _, r := range regions {
-		if region.Code(r) == "" {
-			continue
-		}
-		for i, p := range publishers {
-			if !listed[i] && slices.Contains(p.Regions, r) {
-				listed[i] = true
-				names = append(names, p.Name)
-			}
-		}
-	}
-	return strings.Join(names, ", ")
 }
 
 // buildMetadataRow creates a metadata row with background, label on left, value on right

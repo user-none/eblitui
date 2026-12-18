@@ -4,11 +4,13 @@
 package scanner
 
 import (
+	"context"
 	"fmt"
 	"hash/crc32"
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -74,14 +76,26 @@ type Scanner struct {
 	// whole-file CRC32.
 	cartID coreif.CartridgeIdentifier
 
+	// grouping places a file whose game ID is grouped into another game's
+	// entry, or whose game ID and CRC-32 belong to another game, in that
+	// entry, and orders each entry's files
+	grouping storage.Grouping
+
 	// Where artwork is downloaded from
 	sources Sources
-
-	defaultConsoleID int
 
 	// Channels
 	progress chan ScanProgress
 	done     chan ScanResult
+
+	// knownDiscs indexes the existing entries' disc rows by file, for
+	// reusing a disc's CRC-32 (see knownDisc)
+	knownOnce  sync.Once
+	knownDiscs map[string]storage.GameDisc
+
+	// ctx is cancelled by Cancel, stopping the discs being hashed
+	ctx       context.Context
+	cancelCtx context.CancelFunc
 
 	// Internal state
 	mu          sync.Mutex
@@ -102,27 +116,37 @@ type resolvedJob struct {
 // NewScanner creates a new scanner instance. existing holds the entries
 // whose user data a scan keeps when it finds their game: the library and
 // the removed games.
-func NewScanner(dirs []storage.ScanDirectory, excluded []string, existing map[string]*storage.GameEntry, extensions []string, defaultConsoleID int, disc bool, discID coreif.DiscIdentifier, cartID coreif.CartridgeIdentifier, sources Sources) *Scanner {
+func NewScanner(dirs []storage.ScanDirectory, excluded []string, existing map[string]*storage.GameEntry, extensions []string, disc bool, discID coreif.DiscIdentifier, cartID coreif.CartridgeIdentifier, sources Sources) *Scanner {
 	excludedMap := make(map[string]bool)
 	for _, p := range excluded {
 		excludedMap[p] = true
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 
 	return &Scanner{
-		directories:      dirs,
-		excludedPaths:    excludedMap,
-		existingGames:    existing, // Keep full map to preserve user data
-		extensions:       extensions,
-		disc:             disc,
-		discID:           discID,
-		cartID:           cartID,
-		sources:          sources,
-		defaultConsoleID: defaultConsoleID,
-		progress:         make(chan ScanProgress, 10),
-		done:             make(chan ScanResult, 1),
-		games:            make(map[string]*storage.GameEntry),
-		downloadSem:      make(chan struct{}, 4), // Limit to 4 concurrent downloads
+		ctx:           ctx,
+		cancelCtx:     cancel,
+		directories:   dirs,
+		excludedPaths: excludedMap,
+		existingGames: existing, // Keep full map to preserve user data
+		extensions:    extensions,
+		disc:          disc,
+		discID:        discID,
+		cartID:        cartID,
+		sources:       sources,
+		progress:      make(chan ScanProgress, 10),
+		done:          make(chan ScanResult, 1),
+		games:         make(map[string]*storage.GameEntry),
+		downloadSem:   make(chan struct{}, 4), // Limit to 4 concurrent downloads
 	}
+}
+
+// SetGrouping sets the core's grouping of game IDs: a file is added to the
+// entry Grouping.FileTarget gives for its game ID and CRC-32. The scan only
+// adds files; it never removes an entry or a file. Call before Run: scan
+// workers read the grouping at the same time and it must not change.
+func (s *Scanner) SetGrouping(g storage.Grouping) {
+	s.grouping = g
 }
 
 // Progress returns the progress channel
@@ -140,6 +164,7 @@ func (s *Scanner) Cancel() {
 	s.mu.Lock()
 	s.cancelled = true
 	s.mu.Unlock()
+	s.cancelCtx()
 }
 
 // Games returns the discovered games
@@ -177,23 +202,9 @@ func (s *Scanner) Run() {
 		romFiles = append(romFiles, files...)
 	}
 
-	// Phase 2: Process ROMs
-	totalFiles := len(romFiles)
-	for i, path := range romFiles {
-		if s.isCancelled() {
-			break
-		}
-
-		s.processROM(path)
-
-		s.sendProgress(ScanProgress{
-			Phase:      ScanPhaseDiscovery,
-			Progress:   float64(i+1) / float64(totalFiles),
-			GamesFound: s.gamesCount(),
-			StatusText: "Scanning for games...",
-		})
-	}
-
+	// Phase 2: Identify every file, several at once, then add them to
+	// their entries in the order they were found
+	records := s.scanFiles(romFiles)
 	if s.isCancelled() {
 		s.done <- ScanResult{
 			Errors:    s.getErrors(),
@@ -201,6 +212,9 @@ func (s *Scanner) Run() {
 		}
 		return
 	}
+	s.mergeRecords(records)
+
+	s.sortEntries()
 
 	// Phase 3: Check the games' artwork against the artwork index and
 	// download what is missing or changed
@@ -215,6 +229,18 @@ func (s *Scanner) Run() {
 	s.done <- ScanResult{
 		Errors:    s.getErrors(),
 		Cancelled: s.isCancelled(),
+	}
+}
+
+// sortEntries puts every scanned entry's files in order. Adding a row only
+// moves it past the rows around it, and the rows of files this scan did
+// not see are not moved, so an entry sorted by an earlier order can be
+// left out of order.
+func (s *Scanner) sortEntries() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, entry := range s.games {
+		entry.SortFiles(s.grouping)
 	}
 }
 
@@ -265,53 +291,110 @@ func (s *Scanner) scanDirectory(dir storage.ScanDirectory) ([]string, error) {
 	return files, nil
 }
 
-// processROM loads and processes a single ROM file. Disc-based systems
-// and cartridge systems take different identity/grouping paths.
-func (s *Scanner) processROM(path string) {
-	if s.disc {
-		s.processDisc(path)
-		return
-	}
-	s.processCartridge(path)
+// fileRecord is what identifying one file found: its place in the order
+// the files were found (index), the key of the entry it belongs in, its
+// path, the game ID it carries and its CRC-32 (the whole-file CRC-32 of a
+// cartridge, the whole-disc CRC-32 of a disc, "" for a disc that could not
+// be hashed). A disc also has its 0-based index among the game's discs and
+// its list label.
+type fileRecord struct {
+	index     int
+	key       string
+	file      string
+	id        string
+	crc       string
+	discIndex int
+	name      string
 }
 
-// processCartridge handles a cartridge ROM: load via romloader (handles
-// archives) and key by the core's product number when it identifies
-// cartridges, otherwise by whole-file CRC32. Every file with the same key
-// merges into one library entry as a row of Carts, ordered by file name.
-func (s *Scanner) processCartridge(path string) {
+// scanFiles identifies the files at paths, one per CPU at a time, and
+// returns the records of the files that are games in the order of paths,
+// whatever order the workers finish in. Workers only read the scanner's
+// configuration; their records are collected here, which counts the
+// distinct entries found for the progress updates. A cancelled scan starts
+// no more files and stops the discs being hashed.
+func (s *Scanner) scanFiles(paths []string) []fileRecord {
+	type result struct {
+		record fileRecord
+		ok     bool
+	}
+	work := make(chan int)
+	results := make(chan result)
+	var wg sync.WaitGroup
+	for range min(runtime.NumCPU(), len(paths)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range work {
+				r, ok := s.identify(paths[i])
+				r.index = i
+				results <- result{r, ok}
+			}
+		}()
+	}
+	go func() {
+		defer close(work)
+		for i := range paths {
+			if s.isCancelled() {
+				return
+			}
+			work <- i
+		}
+	}()
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+
+	var records []fileRecord
+	keys := make(map[string]bool)
+	done := 0
+	for res := range results {
+		done++
+		if res.ok {
+			records = append(records, res.record)
+			keys[res.record.key] = true
+		}
+		s.sendProgress(ScanProgress{
+			Phase:      ScanPhaseDiscovery,
+			Progress:   float64(done) / float64(len(paths)),
+			GamesFound: len(keys),
+			StatusText: "Scanning for games...",
+		})
+	}
+	slices.SortFunc(records, func(a, b fileRecord) int { return a.index - b.index })
+	return records
+}
+
+// identify identifies the file at path: a disc on disc-based systems, else
+// a cartridge. ok is false when the file is not a game the system can
+// identify. It only reads the scanner's configuration, so scan workers
+// call it at the same time.
+func (s *Scanner) identify(path string) (fileRecord, bool) {
+	if s.disc {
+		return s.identifyDisc(path)
+	}
+	return s.identifyCartridge(path)
+}
+
+// identifyCartridge identifies a cartridge ROM: loaded via romloader
+// (handles archives) and keyed by the core's product number when it
+// identifies cartridges, otherwise by whole-file CRC32. Its entry is the
+// one Grouping.FileTarget gives for its game ID and CRC-32: a grouped
+// build goes into the entry it is grouped into, and a cartridge with an
+// ID other games' cartridges use is placed by its CRC-32. Unsupported
+// files are skipped silently.
+func (s *Scanner) identifyCartridge(path string) (fileRecord, bool) {
 	romData, _, err := romloader.Load(path, s.extensions)
 	if err != nil {
-		// Skip unsupported formats silently
-		return
+		return fileRecord{}, false
 	}
-	gameID, ok := s.cartridgeKey(romData)
+	id, ok := s.cartridgeKey(romData)
 	if !ok {
-		return
+		return fileRecord{}, false
 	}
-
-	// Find-or-merge keyed by game key: an in-progress entry from another
-	// file this scan takes precedence over the library or removed entry.
-	s.mu.Lock()
-	entry := s.games[gameID]
-	s.mu.Unlock()
-
-	existingEntry := s.existingGames[gameID]
-	if entry == nil {
-		entry = scanEntry(gameID, existingEntry)
-	}
-
-	entry.Carts, entry.SelectedCart = upsertRow(entry.Carts, entry.SelectedCart,
-		storage.GameCart{File: path}, cartFile, cartBefore)
-	// A game without files from before this scan launches its first file
-	if existingEntry == nil || len(existingEntry.Carts) == 0 {
-		entry.SelectedCart = 0
-	}
-	entry.ConsoleID = s.defaultConsoleID
-
-	s.mu.Lock()
-	s.games[gameID] = entry
-	s.mu.Unlock()
+	crc := fmt.Sprintf("%08x", crc32.ChecksumIEEE(romData))
+	return fileRecord{key: s.grouping.FileTarget(id, crc), file: path, id: id, crc: crc}, true
 }
 
 // cartridgeKey returns the library key for a cartridge ROM. With a
@@ -332,67 +415,77 @@ func (s *Scanner) cartridgeKey(rom []byte) (string, bool) {
 	return key, true
 }
 
-// processDisc handles a disc-based game. Identity and grouping use the
-// on-disc product number (identical across every disc of a game); the
-// disc number/total come from the IP device-info field. All discs of a
-// game merge into one library entry keyed by the product number, which is
-// also the key of the game's metadata.
-func (s *Scanner) processDisc(path string) {
+// identifyDisc identifies a disc image. Identity uses the on-disc product
+// number (identical across every disc of a game); the disc number comes
+// from the IP device-info field. The disc stays open to take its CRC-32
+// (see discCRC). Its entry is the one Grouping.FileTarget gives for its
+// product number and CRC-32, as for a cartridge. The list label is the
+// file name's trailing metadata (see discLabelFromFilename): the game
+// title is shown from the game's metadata, and the label only has to keep
+// each disc - including a same-serial variant such as a translation -
+// distinguishable in the disc list.
+func (s *Scanner) identifyDisc(path string) (fileRecord, bool) {
 	if s.discID == nil {
-		return
+		return fileRecord{}, false
 	}
 	// Identifying a disc reads little of it, so it is opened without
 	// preparing the whole image.
-	d, derr := romloader.OpenDiscLazy(path)
-	if derr != nil {
-		return
+	d, err := romloader.OpenDiscLazy(path)
+	if err != nil {
+		return fileRecord{}, false
 	}
+	defer d.Close()
 	di, ok := s.discID.DiscInfo(d)
-	d.Close()
 	// The product number comes from the disc header and becomes the game
 	// key used in file paths, so clean it before any use.
-	di.ProductNumber = storage.CleanGameKey(di.ProductNumber)
-	if !ok || di.ProductNumber == "" {
-		return
+	id := storage.CleanGameKey(di.ProductNumber)
+	if !ok || id == "" {
+		return fileRecord{}, false
 	}
+	crc := s.discCRC(d, path)
+	return fileRecord{
+		key:       s.grouping.FileTarget(id, crc),
+		file:      path,
+		id:        id,
+		crc:       crc,
+		discIndex: max(di.DiscNumber-1, 0),
+		name:      discLabelFromFilename(filepath.Base(path)),
+	}, true
+}
 
-	productNumber := di.ProductNumber
-	filename := filepath.Base(path)
-	idx0 := di.DiscNumber - 1
-	if idx0 < 0 {
-		idx0 = 0
-	}
-
-	// Per-disc name: the filename's trailing metadata (everything from
-	// the first " (" - region, disc, and variant tags), else the full
-	// extension-stripped filename when it carries no metadata. The game
-	// title is shown from the game's metadata; this label only has to keep
-	// each disc - including a same-serial variant such as a translation -
-	// distinguishable in the disc list.
-	perDiscName := discLabelFromFilename(filename)
-
-	// Find-or-merge keyed by product number: an in-progress entry from another
-	// disc this scan takes precedence over the library or removed entry.
+// mergeRecords adds each record's file to its entry, in order. Find-or-
+// merge is keyed by the record's entry key: an entry from an earlier
+// record of this scan takes precedence over the library or removed entry.
+// Every file with the same key merges into one library entry as a row of
+// Discs or Carts, in storage.DiscLess or storage.CartLess order, keeping
+// its own game ID and CRC-32. A game without files from before this scan
+// launches its first file.
+func (s *Scanner) mergeRecords(records []fileRecord) {
 	s.mu.Lock()
-	entry := s.games[productNumber]
-	s.mu.Unlock()
-
-	existingEntry := s.existingGames[productNumber]
-	if entry == nil {
-		entry = scanEntry(productNumber, existingEntry)
+	defer s.mu.Unlock()
+	for _, r := range records {
+		existing := s.existingGames[r.key]
+		entry := s.games[r.key]
+		if entry == nil {
+			entry = scanEntry(r.key, existing)
+		}
+		if s.disc {
+			row := storage.GameDisc{Index: r.discIndex, File: r.file, Name: r.name, ID: r.id, CRC32: r.crc}
+			entry.Discs, entry.SelectedDisc = upsertRow(entry.Discs, entry.SelectedDisc,
+				row, discFile, storage.DiscLess(r.key, s.grouping))
+			if existing == nil || len(existing.Discs) == 0 {
+				entry.SelectedDisc = 0
+			}
+		} else {
+			row := storage.GameCart{File: r.file, ID: r.id, CRC32: r.crc}
+			entry.Carts, entry.SelectedCart = upsertRow(entry.Carts, entry.SelectedCart,
+				row, cartFile, storage.CartLess(r.key, s.grouping))
+			if existing == nil || len(existing.Carts) == 0 {
+				entry.SelectedCart = 0
+			}
+		}
+		s.games[r.key] = entry
 	}
-
-	entry.Discs, entry.SelectedDisc = upsertRow(entry.Discs, entry.SelectedDisc,
-		storage.GameDisc{Index: idx0, File: path, Name: perDiscName}, discFile, discBefore)
-	// A game without discs from before this scan launches its first disc
-	if existingEntry == nil || len(existingEntry.Discs) == 0 {
-		entry.SelectedDisc = 0
-	}
-	entry.ConsoleID = s.defaultConsoleID
-
-	s.mu.Lock()
-	s.games[productNumber] = entry
-	s.mu.Unlock()
 }
 
 // scanEntry returns a new entry for a game found by this scan: one keeping
@@ -471,19 +564,8 @@ func upsertRow[T any](rows []T, sel int, r T, file func(T) string, before func(a
 // cartFile returns a cartridge row's file
 func cartFile(c storage.GameCart) string { return c.File }
 
-// cartBefore orders cartridge rows by name, the file name without the
-// extension, so a name sorts before longer names it starts
-func cartBefore(a, b storage.GameCart) bool {
-	return a.Name() < b.Name()
-}
-
 // discFile returns a disc row's file
 func discFile(d storage.GameDisc) string { return d.File }
-
-// discBefore orders disc rows by disc number, so a same-serial variant
-// such as a translation that reports the same disc number sorts directly
-// after the disc it shadows
-func discBefore(a, b storage.GameDisc) bool { return a.Index < b.Index }
 
 // discLabelFromFilename derives a disc's list label from its filename:
 // the trailing metadata starting at the first " (" (region, disc, and
@@ -500,9 +582,10 @@ func discLabelFromFilename(filename string) string {
 }
 
 // resolveArtwork checks the artwork of every game found by this scan against
-// the artwork index and returns downloads for the images of the types the
-// artwork download setting includes that are missing locally or differ
-// from the index. No local file is removed. An index that cannot be
+// the artwork index, which lists images by game key (the library entry's
+// key), and returns downloads for the images of the types the artwork
+// download setting includes that are missing locally or differ from the
+// index. No local file is removed. An index that cannot be
 // fetched, does not verify against the artwork keys, or cannot be read is
 // logged; no local file is changed then. With the setting at none the
 // index is not fetched.

@@ -8,6 +8,7 @@ import (
 
 	"github.com/ebitenui/ebitenui/image"
 	"github.com/ebitenui/ebitenui/widget"
+	"github.com/user-none/eblitui/desktop/metadata"
 	"github.com/user-none/eblitui/desktop/region"
 	"github.com/user-none/eblitui/desktop/storage"
 	"github.com/user-none/eblitui/desktop/style"
@@ -588,7 +589,7 @@ func (s *LibraryScreen) buildListView() widget.PreferredSizeLocateableWidget {
 		}
 		title := s.callback.GameTitle(g)
 		md, _ := s.callback.GameMetadata(g.GameID)
-		regions := region.Abbreviations(region.Codes(md.Regions))
+		regions := region.Abbreviations(region.Codes(metadata.Regions(md)))
 		if regions == "" {
 			regions = "-"
 		}

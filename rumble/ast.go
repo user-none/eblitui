@@ -3,11 +3,13 @@
 
 package rumble
 
-// Ruleset is the structured form of a rumble file: the metadata block,
-// the declared watches, consts, events, and defs, and the rules in file
-// order.
+// Ruleset is the structured form of a rumble file parsed for one
+// variant: the metadata block, every declared variant, and the watches,
+// consts, events, defs, and rules that apply to the variant, in file
+// order, with per-variant const values resolved for it.
 type Ruleset struct {
 	Metadata Metadata
+	Variants []Variant
 	Watches  []Watch
 	Consts   []Const
 	Events   []Event
@@ -21,9 +23,20 @@ type Ruleset struct {
 // is 1 when omitted.
 type Metadata struct {
 	Game     string
-	GameID   string
 	System   string
 	Revision int
+}
+
+// Variant names a version of the game and the builds it applies to. A
+// build matches when every filter the variant has lists the build's
+// value; a variant with no filters matches every build. The variants
+// together are the builds the file supports (see FORMAT.md).
+type Variant struct {
+	Name  string
+	IDs   []string // game IDs
+	CRC32 []string // CRC-32 values, 8 lower case hex digits
+	Discs []int    // 1-based disc numbers
+	Line  int
 }
 
 // Endian selects the byte order used to decode a multi-byte value.
@@ -99,8 +112,9 @@ func (v *Watch) slotSpan() uint64 {
 	return uint64(v.Width / 8)
 }
 
-// Const names a fixed integer usable wherever a numeric literal
-// appears as a condition operand.
+// Const names a fixed integer usable as a condition operand, a scale
+// range endpoint, or a watch address or layout integer. Value is the
+// value for the variant the ruleset was parsed for.
 type Const struct {
 	Name  string
 	Value uint32

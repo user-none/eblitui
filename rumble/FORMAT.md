@@ -30,7 +30,7 @@ any UTF-8, so a game name in its own script is fine.
 - Durations are an integer with an `ms` suffix (`200ms`).
 - Percents are an integer with a `%` suffix (`30%`).
 
-Names (for watches, consts, events, and defs) are
+Names (for variants, watches, consts, events, and defs) are
 `[A-Za-z_][A-Za-z0-9_]*` and must not be keywords. The keywords are:
 
 ```
@@ -38,16 +38,17 @@ watch const def event on while byte word long mask little big
 pulse pattern hold off level priority clip cooldown player scale all
 and or in not by for from to changed unchanged increased decreased
 stride count ptr offset key field at least most signed abs
-dampen amplify bcd held frames
+dampen amplify bcd held frames variant only
 ```
 
-There are five statements: `watch`, `const`, `event`, `def`, and `on`
-(a rule). A name must be declared before it is referenced, so watches,
-consts, events, and defs appear above their first use.
+There are six statements: `variant`, `watch`, `const`, `event`, `def`,
+and `on` (a rule). Variant statements come first, before every other
+statement. A name must be declared before it is referenced, so
+watches, consts, events, and defs appear above their first use.
 
-The metadata block below has four keys of its own - `game`, `gameid`,
-`system`, and `revision` - reserved in statement position at the head
-of a file only. They are not keywords and stay available as names.
+The metadata block below has three keys of its own - `game`, `system`,
+and `revision` - reserved in statement position at the head of a file
+only. They are not keywords and stay available as names.
 
 ## Metadata
 
@@ -57,20 +58,17 @@ and everything after the terminator is the file proper.
 
 ```
 game: Bulk Slash
-gameid: T-14310G
 system: saturn
 revision: 3
 ---
 ```
 
 The block is documentation. The engine reads none of it, and a host or
-a tool uses it to identify and compare files. There are four
-statements, each written as `<key>: <value>`:
+a tool uses it to describe and compare files. Which builds of a game
+the file applies to is not metadata: the `variant` statements name
+them. There are three statements, each written as `<key>: <value>`:
 
 - `game` is a display name.
-- `gameid` identifies the game. Disc games use the serial. Cart games
-  use the ROM CRC32, since they carry no serial. The scheme is fixed
-  per system, so `system` says how to read this value.
 - `system` names the system the file targets.
 - `revision` is a positive integer, and is 1 when the file omits it.
 
@@ -90,15 +88,16 @@ comment starts there. A value may not be empty.
 game: Sonic: The Hedgehog
 ```
 
-Comments and blank lines are allowed inside the block. The four keys
+Comments and blank lines are allowed inside the block. The three keys
 are reserved in statement position only, so they remain legal watch,
 const, def, and event names.
 
 ### Revision
 
 A revision distinguishes two copies of the same file, telling a reader
-which one is newer. Compare revisions only between files with the same
-`gameid` and `system`, since the number means nothing across games.
+which one is newer. Compare revisions only between copies of the same
+file for the same `system`, since the number means nothing across
+games.
 
 Either of two schemes works:
 
@@ -109,6 +108,65 @@ Pick one and stay with it. Moving from a counter to a date works,
 because any date is larger than a plausible counter. Moving from a
 date back to a counter does not, and permanently breaks comparison
 for that file.
+
+## variant
+
+```
+variant <name> [ids <id>, ...] [crc32 <hex>, ...] [disc <n>, ...]
+```
+
+Declares a version of the game and the builds it applies to. A
+variant has no body and scopes nothing: it is a name and its filters.
+The variants together are the builds the file supports: a build that
+matches no variant gets no rumble from the file. A file with no
+variants applies to every build its host loads it for.
+
+- `ids` lists game IDs. An ID is written bare when it holds only
+  letters, digits, `-`, `_`, and `.`, and in double quotes otherwise,
+  since some IDs hold spaces or commas (`"T-8101G V1"`).
+- `crc32` lists CRC-32 values of the build's file, 8 lower case hex
+  digits.
+- `disc` lists 1-based disc numbers.
+- Each filter appears at most once per variant, with at least one
+  value and no value twice.
+- A variant matches a build when every filter it has lists the
+  build's value. A filter that is absent matches every build, and a
+  variant with no filters matches every build.
+
+The host selects one variant for the running build. Of the variants
+that match it, one with `crc32` wins over one with `ids`, which wins
+over one with neither; at the same level a variant with `disc` wins
+over one without. Two variants that could both be selected for one
+build (same level, both with or both without `disc`, and filters
+that can all match the same build) are a load error, so the choice
+is never ambiguous.
+
+The variant name is used to give consts a value per variant and to
+limit statements to variants with `only`.
+
+```
+variant us ids T-1219H
+variant jp ids T-1210G
+variant jp_rev crc32 1a2b3c4d
+```
+
+### only
+
+```
+<statement> only <variant>, ...
+```
+
+A trailing clause on `const`, `watch`, `event`, `def`, and `on`,
+after everything else in the statement, that limits the statement to
+the listed variants. For the other variants the statement does not
+exist: its name is not declared, and a statement that uses it there
+is an error for that variant. A statement without `only` applies to
+every variant.
+
+```
+watch boss_hp byte 0x06055000 only jp
+on boss_hp decreased: pulse 0.5 100ms only jp
+```
 
 ## watch
 
@@ -135,6 +193,11 @@ previous frame's value for the previous-frame conditions.
 - `key <int> <value> field <int>` turns an array watch into a keyed
   slot watch; see below. The key value is an integer literal or a
   const name.
+- The address and every `<int>` above (`stride`, `count`, the key
+  and field offsets, `offset`) may be a const name instead of a
+  literal. The const's value must not be negative and goes through
+  the same checks as a literal. This is how per-variant addresses
+  reach a watch.
 - `ptr` before the address declares a pointer watch, and after a
   keyed watch's field offset marks the field as a pointer; see below.
   `offset <int>` follows a `ptr` and defaults to 0.
@@ -323,18 +386,25 @@ register as a change.
 
 ```
 const <name> <value>
+const <name> <variant> <value> [<variant> <value> ...]
 ```
 
 Names a fixed integer, decimal or 0x hex. A const may be used wherever
 a numeric literal appears as a condition operand - the right side of a
 comparison, a member of an `in`/`not in` set, the amount in
-`increased by` / `decreased by`, a `from`/`to` anchor - and as a
-`scale` magnitude range endpoint. It exists only to name a magic
-number in one place; it adds no behavior, and `x == 0xFD39` and
-`x == marker` compile to the same check.
+`increased by` / `decreased by`, a `from`/`to` anchor - as a `scale`
+magnitude range endpoint, and as a watch address or layout integer
+(see watch). It exists only to name a magic number in one place; it
+adds no behavior, and `x == 0xFD39` and `x == marker` compile to the
+same check.
+
+The second form gives a value per variant, so the versions' values
+sit on one line. It names every variant the const applies to (every
+declared variant, or those of its `only` clause) exactly once.
 
 ```
 const level_marker 0xFD39
+const hp_addr us 0x06054988 jp 0x06054AD0
 ```
 
 ## event
@@ -955,10 +1025,21 @@ the line.
 
 - Syntax follows the grammar below. Unknown keywords, malformed
   numbers, and malformed durations are errors.
-- Names are unique across watches, consts, events, and defs, are not
-  keywords, and every reference resolves to a declaration above the
-  use. A const may appear only as a condition operand; used as a
-  watch, event, or def it is rejected.
+- Variant statements come before every other statement. Variant
+  names are unique, and a variant's filters are well formed (see
+  variant). No two variants can be selected for the same build.
+- `only` names declared variants, each once, and ends its statement.
+  A per-variant const names every variant it applies to exactly once
+  and no other.
+- Every check below holds for every variant, each variant seeing only
+  the statements that apply to it and its own const values. An error
+  found for one variant of a file with several names the variant.
+- Names are unique across variants, watches, consts, events, and
+  defs, are not keywords, and every reference resolves to a
+  declaration above the use. A const may appear only as a condition
+  operand, a scale range endpoint, or a watch address or layout
+  integer; used as a watch, event, or def it is rejected. A const used
+  in a watch is not negative.
 - A trigger event's trigger is a single previous-frame condition on a
   declared watch; `unchanged` is not a trigger. Its duration is
   positive.
@@ -1020,23 +1101,34 @@ the line.
 ## Grammar
 
 ```
-file        = [ metablock ] { line } ;
-line        = statement | comment | blank ;
+file        = [ metablock ] { variant } { line } ;
+line        = statement [ only ] | comment | blank ;
 statement   = watch | const | event | def | rule ;
 
 metablock   = { metaline } "---" ;
 metaline    = metakey ":" value | comment | blank ;
-metakey     = "game" | "gameid" | "system" | "revision" ;
+metakey     = "game" | "system" | "revision" ;
 value       = { any character except "#" } ;
 
+variant     = "variant" name { filter } ;
+filter      = ( "ids" idvalue { "," idvalue }
+              | "crc32" hex8 { "," hex8 }
+              | "disc" int { "," int } ) ;
+idvalue     = bare | '"' { any character except '"' } '"' ;
+bare        = { letter | digit | "-" | "_" | "." } ;
+hex8        = 8 lower case hex digits ;
+only        = "only" name { "," name } ;
+
 watch       = "watch" name width
-              ( "ptr" int [ "offset" int ]
-              | int [ "stride" int "count" int [ keyed ] ] )
+              ( "ptr" wint [ "offset" wint ]
+              | wint [ "stride" wint "count" wint [ keyed ] ] )
               [ "mask" int ] [ "signed" | "abs" | "bcd" ] [ endian ] ;
-keyed       = "key" int operand "field" int [ "ptr" [ "offset" int ] ] ;
+keyed       = "key" wint operand "field" wint [ "ptr" [ "offset" wint ] ] ;
+wint        = int | constname ;
 width       = "byte" | "word" | "long" ;
 endian      = "little" | "big" ;
-const       = "const" name [ "-" ] int ;
+const       = "const" name ( [ "-" ] int
+                           | name [ "-" ] int { name [ "-" ] int } ) ;
 event       = "event" name ( condition "for" duration
                            | expr "held" "for" int "frames" ) ;
 def         = "def" name expr ;
@@ -1093,7 +1185,6 @@ mode, player 1, no gate, no cooldown).
 
 ```
 game: Bulk Slash
-gameid: T-14310G
 system: saturn
 ---
 
@@ -1111,7 +1202,6 @@ pattern, and a hold:
 
 ```
 game: Sky Runner
-gameid: T-99901G
 system: saturn
 revision: 3
 ---
@@ -1171,7 +1261,6 @@ strongest first the whole of the banding.
 
 ```
 game: Rally Dash
-gameid: T-99902G
 system: saturn
 ---
 
@@ -1200,7 +1289,6 @@ by putting the most severe rule first.
 
 ```
 game: Deep Diver
-gameid: T-99903G
 system: saturn
 ---
 
@@ -1239,7 +1327,6 @@ own blended value.
 
 ```
 game: Tide Arena
-gameid: T-99904G
 system: saturn
 ---
 

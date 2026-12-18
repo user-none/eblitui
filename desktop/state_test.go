@@ -16,6 +16,7 @@ func TestAppStateString(t *testing.T) {
 		{StatePlaying, "Playing"},
 		{StateFilePicker, "FilePicker"},
 		{StateLoading, "Loading"},
+		{StateUpgrade, "Upgrade"},
 		{AppState(99), "Unknown"},
 	}
 

@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"image"
@@ -39,7 +40,7 @@ func entry(typ, p string, data []byte) File {
 }
 
 func indexJSON(files string) []byte {
-	return []byte(`{"version":1,"games":{"T-1":[` + files + `]}}`)
+	return []byte(`{"version":2,"games":{"T-1":[` + files + `]}}`)
 }
 
 // fileJSON returns one index entry; fields are given in order
@@ -57,12 +58,13 @@ func TestParse(t *testing.T) {
 	ix, err := Parse(indexJSON(fileJSON("boxart", "boxart/T-1.webp", 10, "0a1b2c3d", validSHA) + "," +
 		fieldsJSON("disc", "disc/T-1.2.eu.webp", `"disc":2,"region":"eu"`) + "," +
 		fieldsJSON("flyer", "flyer/T-1.b.webp", `"variant":"b"`) + "," +
-		fieldsJSON("cart", "cart/T-1.us.webp", `"region":"us"`)))
+		fieldsJSON("cart", "cart/T-1.us.webp", `"region":"us"`) + "," +
+		fieldsJSON("disc", "game/disc_jp_seganet.webp", `"region":"jp","label":"seganet"`)))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
 	f := ix.Games["T-1"]
-	if len(f) != 4 || f[0].Path != "boxart/T-1.webp" || f[0].Size != 10 {
+	if len(f) != 5 || f[0].Path != "boxart/T-1.webp" || f[0].Size != 10 {
 		t.Fatalf("games = %+v", ix.Games)
 	}
 	if f[1].Disc != 2 || f[1].Region != "eu" || f[1].Variant != "" {
@@ -71,15 +73,19 @@ func TestParse(t *testing.T) {
 	if f[2].Variant != "b" || f[2].Disc != 0 || f[2].Region != "" {
 		t.Errorf("flyer entry = %+v, want variant b", f[2])
 	}
-	if f[3].Region != "us" || f[3].Disc != 0 || f[3].Variant != "" {
+	if f[3].Region != "us" || f[3].Disc != 0 || f[3].Variant != "" || f[3].Label != "" {
 		t.Errorf("cart entry = %+v, want region us", f[3])
+	}
+	if f[4].Region != "jp" || f[4].Label != "seganet" {
+		t.Errorf("labeled disc entry = %+v, want region jp label seganet", f[4])
 	}
 }
 
 func TestParseRejects(t *testing.T) {
 	for name, data := range map[string]string{
-		"version":          `{"version":2,"games":{}}`,
-		"not json":         `{"version":1,`,
+		"version 1":        `{"version":1,"games":{}}`,
+		"version 3":        `{"version":3,"games":{}}`,
+		"not json":         `{"version":2,`,
 		"absolute":         string(indexJSON(fileJSON("boxart", "/boxart/T-1.webp", 10, "0a1b2c3d", validSHA))),
 		"parent":           string(indexJSON(fileJSON("boxart", "../x.webp", 10, "0a1b2c3d", validSHA))),
 		"extension":        string(indexJSON(fileJSON("boxart", "boxart/T-1.exe", 10, "0a1b2c3d", validSHA))),
@@ -104,6 +110,12 @@ func TestParseRejects(t *testing.T) {
 		"disc on cart":     string(indexJSON(fieldsJSON("cart", "cart/T-1.webp", `"disc":2`))),
 		"variant on cart":  string(indexJSON(fieldsJSON("cart", "cart/T-1.webp", `"variant":"a"`))),
 		"region on cart":   string(indexJSON(fieldsJSON("cart", "cart/T-1.webp", `"region":"US"`))),
+		"label upper":      string(indexJSON(fieldsJSON("boxart", "g/boxart_jp_x.webp", `"region":"jp","label":"Seganet"`))),
+		"label path":       string(indexJSON(fieldsJSON("boxart", "g/boxart_jp_x.webp", `"region":"jp","label":"../x"`))),
+		"label separator":  string(indexJSON(fieldsJSON("disc", "g/disc_jp_x.webp", `"region":"jp","label":"a_b"`))),
+		"label on flyer":   string(indexJSON(fieldsJSON("flyer", "g/flyer.webp", `"label":"seganet"`))),
+		"label on poster":  string(indexJSON(fieldsJSON("poster", "g/poster.webp", `"label":"seganet"`))),
+		"label no region":  string(indexJSON(fieldsJSON("cart", "g/cart_x.webp", `"label":"seganet"`))),
 	} {
 		if _, err := Parse([]byte(data)); err == nil {
 			t.Errorf("%s: parsed without an error", name)
@@ -235,7 +247,7 @@ func TestFileURL(t *testing.T) {
 }
 
 func TestFiles(t *testing.T) {
-	ix := &Index{Version: 1, Games: map[string][]File{"T-1": {
+	ix := &Index{Version: 2, Games: map[string][]File{"T-1": {
 		{Type: "boxart", Path: "boxart/T-1.webp"},
 		{Type: "boxback", Path: "boxback/T-1.webp"},
 		{Type: "disc", Path: "disc/T-1.1.eu.webp", Disc: 1, Region: "eu"},
@@ -309,6 +321,9 @@ func TestLocalName(t *testing.T) {
 		{File{Type: "flyer", Path: "flyer/T-1.webp"}, "flyer.webp"},
 		{File{Type: "flyer", Path: "flyer/T-1.b.webp", Variant: "b"}, "flyer_b.webp"},
 		{File{Type: "poster", Path: "poster/T-1.a.webp", Variant: "a"}, "poster_a.webp"},
+		{File{Type: "boxart", Path: "g/boxart_jp_seganet.webp", Region: "jp", Label: "seganet"}, "boxart_jp_seganet.webp"},
+		{File{Type: "disc", Path: "g/disc_2_jp_shokai.png", Disc: 2, Region: "jp", Label: "shokai"}, "disc_2_jp_shokai.png"},
+		{File{Type: "boxart", Path: "g/boxart_de.webp", Region: "de"}, "boxart_de.webp"},
 		// The fields name the file, not the path
 		{File{Type: "disc", Path: "disc/whatever.name.webp", Disc: 3}, "disc_3.webp"},
 	} {
@@ -349,30 +364,6 @@ func touch(t *testing.T, dir string, names ...string) {
 	}
 }
 
-func TestSupersededBoxArt(t *testing.T) {
-	dir := t.TempDir()
-	touch(t, dir, "boxart.webp", "boxart.png", "boxback.webp", "boxback.png")
-	if p, ok := SupersededBoxArt(dir); !ok || filepath.Base(p) != "boxart.png" {
-		t.Errorf("both present: %q, %v, want boxart.png", p, ok)
-	}
-
-	dir = t.TempDir()
-	touch(t, dir, "boxart.png")
-	if p, ok := SupersededBoxArt(dir); ok {
-		t.Errorf("no boxart.webp: %q, want boxart.png kept", p)
-	}
-
-	dir = t.TempDir()
-	touch(t, dir, "boxart.webp")
-	if p, ok := SupersededBoxArt(dir); ok {
-		t.Errorf("no boxart.png: %q", p)
-	}
-
-	if p, ok := SupersededBoxArt(filepath.Join(t.TempDir(), "none")); ok {
-		t.Errorf("missing directory: %q", p)
-	}
-}
-
 func TestBoxArtPath(t *testing.T) {
 	dir := t.TempDir()
 	if got := BoxArtPath(dir, "us"); got != filepath.Join(dir, "boxart.webp") {
@@ -380,18 +371,11 @@ func TestBoxArtPath(t *testing.T) {
 	}
 	touch(t, dir, "boxart.png")
 	if got := BoxArtPath(dir, "us"); filepath.Base(got) != "boxart.png" {
-		t.Errorf("legacy only: %s", got)
+		t.Errorf("png front: %s", got)
 	}
 	touch(t, dir, "boxart.webp")
 	if got := BoxArtPath(dir, "us"); filepath.Base(got) != "boxart.webp" {
-		t.Errorf("both: %s", got)
-	}
-
-	// The legacy file is used only when there is no other front
-	dir = t.TempDir()
-	touch(t, dir, "boxart.png", "boxart_eu.webp")
-	if got := BoxArtPath(dir, "us"); filepath.Base(got) != "boxart_eu.webp" {
-		t.Errorf("legacy and regional: %s", got)
+		t.Errorf("png and webp front: %s, want the webp", got)
 	}
 
 	// With USA preferred: any region before none, then USA, Europe,
@@ -423,6 +407,12 @@ func TestBoxArtPath(t *testing.T) {
 		{[]string{"boxart_eu.webp", "boxart_jp.webp"}, "us", "boxart_eu.webp"},
 		{[]string{"boxart_jp.webp", "boxart_kr.webp"}, "eu", "boxart_jp.webp"},
 		{[]string{"boxart_jp.webp"}, "eu", "boxart_jp.webp"},
+		// A labeled front is an alternative: an unlabeled front of any
+		// region comes first, a labeled one only when there is no other
+		{[]string{"boxart_jp_taikenban.webp", "boxart_us.webp"}, "jp", "boxart_us.webp"},
+		{[]string{"boxart_jp_taikenban.webp", "boxart_jp.webp"}, "jp", "boxart_jp.webp"},
+		{[]string{"boxart_jp_taikenban.webp"}, "us", "boxart_jp_taikenban.webp"},
+		{[]string{"boxart_de.webp", "boxart_us.webp"}, "eu", "boxart_us.webp"},
 	} {
 		dir := t.TempDir()
 		touch(t, dir, tc.files...)
@@ -438,30 +428,35 @@ func TestLocalFiles(t *testing.T) {
 		"poster.webp", "flyer_b.webp", "flyer_a.webp", "cart.webp", "cart_us.webp", "cart_eu.webp",
 		"disc_3.webp", "disc_2_eu.webp", "disc_2_us.webp", "disc_1_kr.webp", "disc_1_eu.webp", "disc_1_us.webp", "disc_1_jp.webp",
 		"boxback.webp", "boxback_jp.webp", "boxback_eu.webp", "boxback_us.webp", "boxart_us.webp", "boxart_eu.webp",
-		"boxart.png",
+		"boxart_eu_seganet.webp", "boxback_eu_seganet.webp", "disc_1_eu_shokai.webp", "boxart_de.webp",
 		// Not artwork this build shows
 		"notes.txt", "screenshot.webp", "disc_a.webp", "flyer_ab.webp", "flyer_1.webp", "boxart_1.webp",
-		"disc_0.webp", "disc_x_.webp", "boxart.exe", ".hidden.webp", "cart_1.webp", "cart_u.webp")
+		"disc_0.webp", "disc_x_.webp", "boxart.exe", ".hidden.webp", "cart_1.webp", "cart_u.webp",
+		"boxart_jp_Seganet.webp", "boxart_jp_a_b.webp", "flyer_a_seganet.webp")
 	if err := os.Mkdir(filepath.Join(dir, "disc.webp"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	// Covers in front and back pairs, then discs, then carts, each grouped
 	// by region with Europe preferred, then USA, Japan, any other, and no
-	// region; the legacy front is left out when there is another front
+	// region
 	want := []string{
 		"boxart_eu.webp=Front (Europe)",
 		"boxback_eu.webp=Back (Europe)",
+		"boxart_eu_seganet.webp=Front (Europe, SegaNet Sen'you)",
+		"boxback_eu_seganet.webp=Back (Europe, SegaNet Sen'you)",
 		"boxart_us.webp=Front (USA)",
 		"boxback_us.webp=Back (USA)",
 		"boxback_jp.webp=Back (Japan)",
+		"boxart_de.webp=Front (Germany)",
 		"boxback.webp=Back",
 		"disc_1_eu.webp=Disc 1 (Europe)",
 		"disc_2_eu.webp=Disc 2 (Europe)",
+		"disc_1_eu_shokai.webp=Disc 1 (Europe, Shokai Tokutenban)",
 		"disc_1_us.webp=Disc 1 (USA)",
 		"disc_2_us.webp=Disc 2 (USA)",
 		"disc_1_jp.webp=Disc 1 (Japan)",
-		"disc_1_kr.webp=Disc 1 (Other)",
+		"disc_1_kr.webp=Disc 1 (Korea)",
 		"disc_3.webp=Disc 3",
 		"cart_eu.webp=Cart (Europe)",
 		"cart_us.webp=Cart (USA)",
@@ -476,23 +471,6 @@ func TestLocalFiles(t *testing.T) {
 
 	if got := LocalFiles(filepath.Join(t.TempDir(), "none"), "us"); got != nil {
 		t.Errorf("missing directory: %+v", got)
-	}
-}
-
-func TestLocalFilesLegacyBoxArt(t *testing.T) {
-	// The only front: listed after the other covers
-	dir := t.TempDir()
-	touch(t, dir, "boxart.png", "boxback_us.webp", "disc.webp")
-	want := []string{"boxback_us.webp=Back (USA)", "boxart.png=Front", "disc.webp=Disc"}
-	if got := localNames(dir, "us"); strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("legacy only front =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-
-	// Left out once there is another front
-	touch(t, dir, "boxart_jp.webp")
-	want = []string{"boxback_us.webp=Back (USA)", "boxart_jp.webp=Front (Japan)", "disc.webp=Disc"}
-	if got := localNames(dir, "us"); strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("legacy and regional front =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
@@ -517,7 +495,12 @@ func TestCaption(t *testing.T) {
 		{LocalFile{Type: "disc"}, "Disc"},
 		{LocalFile{Type: "disc", Region: "eu"}, "Disc (Europe)"},
 		{LocalFile{Type: "disc", Disc: 2}, "Disc 2"},
-		{LocalFile{Type: "disc", Disc: 2, Region: "br"}, "Disc 2 (Other)"},
+		{LocalFile{Type: "disc", Disc: 2, Region: "br"}, "Disc 2 (Brazil)"},
+		{LocalFile{Type: "boxart", Region: "de"}, "Front (Germany)"},
+		{LocalFile{Type: "boxart", Region: "xx"}, "Front (xx)"},
+		{LocalFile{Type: "disc", Disc: 1, Region: "jp", Label: "shokai"}, "Disc 1 (Japan, Shokai Tokutenban)"},
+		{LocalFile{Type: "boxback", Region: "us", Label: "netlink"}, "Back (USA, Net Link Game Pack)"},
+		{LocalFile{Type: "boxart", Region: "jp", Label: "unknown1"}, "Front (Japan, unknown1)"},
 		{LocalFile{Type: "cart"}, "Cart"},
 		{LocalFile{Type: "cart", Region: "us"}, "Cart (USA)"},
 		{LocalFile{Type: "flyer"}, "Flyer"},
@@ -568,9 +551,9 @@ func indexServer(t *testing.T, index, sig []byte) string {
 	t.Helper()
 	srv := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/art/index.json":
+		case r.URL.Path == "/art/index-v2.json":
 			w.Write(index)
-		case r.URL.Path == "/art/index.sig" && sig != nil:
+		case r.URL.Path == "/art/index-v2.sig" && sig != nil:
 			w.Write(sig)
 		default:
 			http.NotFound(w, r)
@@ -583,7 +566,7 @@ func TestFetchIndexRejectsRedirectToHTTP(t *testing.T) {
 	priv, keys := testKey(t)
 	index := indexJSON("")
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/index.sig" {
+		if r.URL.Path == "/index-v2.sig" {
 			w.Write(sigFile(priv, index))
 			return
 		}
@@ -623,6 +606,28 @@ func TestFetchIndexVerifiesSignature(t *testing.T) {
 	}
 }
 
+func TestFetchIndexDownloadError(t *testing.T) {
+	// A failed download wraps ErrIndexDownload; an index that downloads but
+	// does not verify does not
+	priv, keys := testKey(t)
+	otherPriv, _ := testKey(t)
+	index := indexJSON("")
+	for name, base := range map[string]string{
+		"no signature file": indexServer(t, index, nil),
+		"no index":          tlsServer(t, http.NotFoundHandler()).URL + "/",
+	} {
+		if _, err := FetchIndex(base, keys); !errors.Is(err, ErrIndexDownload) {
+			t.Errorf("%s: error %v, want ErrIndexDownload", name, err)
+		}
+	}
+	if _, err := FetchIndex(indexServer(t, index, sigFile(otherPriv, index)), keys); err == nil || errors.Is(err, ErrIndexDownload) {
+		t.Errorf("untrusted key: error %v, want a verification error", err)
+	}
+	if _, err := FetchIndex(indexServer(t, index, sigFile(priv, index)), keys); err != nil {
+		t.Errorf("signed index: %v", err)
+	}
+}
+
 func TestFetchIndexAndDownload(t *testing.T) {
 	priv, keys := testKey(t)
 	img := []byte("webp image data")
@@ -630,9 +635,9 @@ func TestFetchIndexAndDownload(t *testing.T) {
 	sig := sigFile(priv, index)
 	srv := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.EscapedPath() {
-		case "/art/index.sig":
+		case "/art/index-v2.sig":
 			w.Write(sig)
-		case "/art/index.json":
+		case "/art/index-v2.json":
 			w.Write(index)
 		case "/art/boxart/GS-9042%20V1.webp":
 			w.Write(img)

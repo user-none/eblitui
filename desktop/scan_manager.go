@@ -20,14 +20,14 @@ type ScanManager struct {
 	activeScanner *scanner.Scanner
 
 	// External dependencies (not owned by ScanManager)
-	library          *storage.Library
-	scanScreen       *screens.ScanProgressScreen
-	extensions       []string // Supported ROM file extensions
-	defaultConsoleID int
-	disc             bool                       // disc-based system (group-key identity)
-	discID           coreif.DiscIdentifier      // reads disc info (may be nil)
-	cartID           coreif.CartridgeIdentifier // reads cartridge info (may be nil)
-	sources          func() scanner.Sources     // where and which artwork a scan downloads, read when it starts
+	library    *storage.Library
+	scanScreen *screens.ScanProgressScreen
+	extensions []string                   // Supported ROM file extensions
+	disc       bool                       // disc-based system (group-key identity)
+	discID     coreif.DiscIdentifier      // reads disc info (may be nil)
+	cartID     coreif.CartridgeIdentifier // reads cartridge info (may be nil)
+	grouping   storage.Grouping           // the core's grouping of game IDs
+	sources    func() scanner.Sources     // where and which artwork a scan downloads, read when it starts
 
 	// Callbacks to App
 	onProgress func() // Called when progress updates (triggers UI rebuild)
@@ -39,25 +39,25 @@ func NewScanManager(
 	library *storage.Library,
 	scanScreen *screens.ScanProgressScreen,
 	extensions []string,
-	defaultConsoleID int,
 	disc bool,
 	discID coreif.DiscIdentifier,
 	cartID coreif.CartridgeIdentifier,
+	grouping storage.Grouping,
 	sources func() scanner.Sources,
 	onProgress func(),
 	onComplete func(msg string),
 ) *ScanManager {
 	return &ScanManager{
-		library:          library,
-		scanScreen:       scanScreen,
-		extensions:       extensions,
-		defaultConsoleID: defaultConsoleID,
-		disc:             disc,
-		discID:           discID,
-		cartID:           cartID,
-		sources:          sources,
-		onProgress:       onProgress,
-		onComplete:       onComplete,
+		library:    library,
+		scanScreen: scanScreen,
+		extensions: extensions,
+		disc:       disc,
+		discID:     discID,
+		cartID:     cartID,
+		grouping:   grouping,
+		sources:    sources,
+		onProgress: onProgress,
+		onComplete: onComplete,
 	}
 }
 
@@ -74,12 +74,12 @@ func (sm *ScanManager) Start() {
 		sm.library.ExcludedPaths(),
 		sm.library.ScanBase(),
 		sm.extensions,
-		sm.defaultConsoleID,
 		sm.disc,
 		sm.discID,
 		sm.cartID,
 		sm.sources(),
 	)
+	sm.activeScanner.SetGrouping(sm.grouping)
 
 	// Configure scan screen
 	sm.scanScreen.SetScanner(sm.activeScanner)

@@ -280,12 +280,11 @@ type ScanDirectory struct {
 // identity, file locations, and user data. Descriptive metadata such as
 // the title comes from the core's metadata provider, not the library.
 type GameEntry struct {
-	GameID          string `json:"gameId"`              // Library key: product number for discs and for cartridges whose core identifies them, else CRC32 hex
-	ConsoleID       int    `json:"consoleID,omitempty"` // RetroAchievements console ID; 0 = use system default
-	Favorite        bool   `json:"favorite"`            // User marked as favorite
-	PlayTimeSeconds int64  `json:"playTimeSeconds"`     // Total play time
-	LastPlayed      int64  `json:"lastPlayed"`          // Unix timestamp
-	Added           int64  `json:"added"`               // Unix timestamp when added to library
+	GameID          string `json:"gameId"`          // Library key: product number for discs and for cartridges whose core identifies them, else CRC32 hex
+	Favorite        bool   `json:"favorite"`        // User marked as favorite
+	PlayTimeSeconds int64  `json:"playTimeSeconds"` // Total play time
+	LastPlayed      int64  `json:"lastPlayed"`      // Unix timestamp
+	Added           int64  `json:"added"`           // Unix timestamp when added to library
 
 	// Carts lists the cartridge files of the game, one per ROM file found
 	// with the game key (one entry even for a single-file game), ordered
@@ -324,7 +323,9 @@ type UpdateState struct {
 // alternatives, such as revisions, compilation builds and prototypes, so
 // a cart has no index.
 type GameCart struct {
-	File string `json:"file"` // Path to the ROM or archive on disk
+	File  string `json:"file"`            // Path to the ROM or archive on disk
+	ID    string `json:"id,omitempty"`    // Game ID the file carries; differs from the entry key for a grouped build
+	CRC32 string `json:"crc32,omitempty"` // Whole-file CRC-32 (lower case hex); places a file whose ID Grouping.CRCTargets lists and finds its release in the metadata
 }
 
 // Name returns the cart's display name: its file name without the
@@ -337,9 +338,16 @@ func (c GameCart) Name() string {
 
 // GameDisc is one disc of a multi-disc disc-based game.
 type GameDisc struct {
-	Index int    `json:"index"` // 0-based disc index (DiscNumber-1)
-	File  string `json:"file"`  // Path to this disc's image on disk
-	Name  string `json:"name"`  // Per-disc display name
+	Index int    `json:"index"`        // 0-based disc index (DiscNumber-1)
+	File  string `json:"file"`         // Path to this disc's image on disk
+	Name  string `json:"name"`         // Per-disc display name
+	ID    string `json:"id,omitempty"` // Game ID the disc carries; differs from the entry key for a grouped build
+	// CRC32 is the CRC-32 (lower case hex) of the disc's data: every
+	// track's raw sectors in track order, the whole disc as one image. It
+	// places a disc whose ID Grouping.CRCTargets lists and finds the disc's
+	// release in the metadata. A scan takes it once, for a file without
+	// one; a file that has one is not read again.
+	CRC32 string `json:"crc32,omitempty"`
 }
 
 // defaultConfigData returns the default configuration values.

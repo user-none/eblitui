@@ -8,6 +8,7 @@ import (
 
 	"github.com/user-none/eblitui/coreif"
 	"github.com/user-none/eblitui/desktop/cheats"
+	"github.com/user-none/eblitui/desktop/content"
 	"github.com/user-none/eblitui/desktop/gamecheats"
 	"github.com/user-none/eblitui/desktop/storage"
 )
@@ -155,16 +156,19 @@ func writeCheatValue(mem coreif.Memory, op cheats.Op, v uint32) {
 	}
 }
 
-// loadCheats loads a game's enabled cheats, custom and database, and the
-// game's required master code when any of them changes ROM, writes their
-// ROM ops to emu, and returns the engine for their RAM ops, or nil when
-// there are none. Cheats are parsed in the core's byte order and only
-// those the core can apply are used. It runs after SetRom and the core
-// options and before Start, so ROM cheats are in place at power on.
-func (gm *GameplayManager) loadCheats(gameID string, emu coreif.Emulator) *CheatEngine {
+// loadCheats loads a game's enabled cheats, custom and database, writes
+// their ROM ops to emu, and returns the engine for their RAM ops, or nil
+// when there are none. The database cheats and master code are those for
+// the launched cartridge or disc; the master code is added when it is
+// required and any enabled cheat changes ROM. Cheats are parsed in the
+// core's byte order and only those the core can apply are used. It runs
+// after SetRom and the core options and before Start, so ROM cheats are
+// in place at power on.
+func (gm *GameplayManager) loadCheats(l *gameLaunch, emu coreif.Emulator) *CheatEngine {
 	if gm.cheatSystem == 0 {
 		return nil
 	}
+	gameID := l.gameID
 
 	settings, err := storage.LoadGameSettings(gameID)
 	if err != nil {
@@ -175,7 +179,12 @@ func (gm *GameplayManager) loadCheats(gameID string, emu coreif.Emulator) *Cheat
 		return nil
 	}
 
-	set := gamecheats.Load(gameID, gm.cheatsSource, settings, gm.cheatSystem, gm.systemInfo.BigEndianMemory, gm.cheatSpaces)
+	t := l.fileTarget(gm.systemInfo.Disc)
+	var md content.GameMetadata
+	if gm.gameMetadata != nil {
+		md, _ = gm.gameMetadata(t.Key)
+	}
+	set := gamecheats.Load(t, md, gm.cheatsSource, settings, gm.cheatSystem, gm.systemInfo.BigEndianMemory, gm.cheatSpaces)
 	enabled := set.Enabled(settings)
 	if len(enabled) == 0 {
 		return nil

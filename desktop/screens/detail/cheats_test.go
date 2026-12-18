@@ -10,6 +10,7 @@ import (
 	"github.com/ebitenui/ebitenui/event"
 	"github.com/ebitenui/ebitenui/widget"
 	"github.com/user-none/eblitui/desktop/cheats"
+	"github.com/user-none/eblitui/desktop/content"
 	"github.com/user-none/eblitui/desktop/gamecheats"
 	"github.com/user-none/eblitui/desktop/storage"
 	"github.com/user-none/eblitui/desktop/types"
@@ -58,14 +59,20 @@ func (f *fakeFocus) SetNavTransition(from string, dir int, to string, index int)
 	f.transitions[from][dir] = navTarget{zone: to, index: index}
 }
 
-// fakeCallback counts rebuild requests; other callback methods are not
-// used by the section
+// fakeCallback counts rebuild requests and serves metadata from md; other
+// callback methods are not used by the section
 type fakeCallback struct {
 	types.ScreenCallback
 	rebuilds int
+	md       map[string]content.GameMetadata
 }
 
 func (f *fakeCallback) RequestRebuild() { f.rebuilds++ }
+
+func (f *fakeCallback) GameMetadata(key string) (content.GameMetadata, bool) {
+	md, ok := f.md[key]
+	return md, ok
+}
 
 // testRAMSpaces are the spaces of a core with memory access and no ROM
 // access
@@ -80,6 +87,7 @@ func newTestCheatsSection(t *testing.T, db []cheats.Cheat, custom []storage.Cust
 	c.save = func(string, *storage.GameSettingsFile) error { return nil }
 	c.game = &storage.GameEntry{GameID: "12345678"}
 	c.gameSettings = &storage.GameSettingsFile{Cheats: storage.CheatSettings{Custom: custom}}
+	c.target = gamecheats.SelectedTarget(c.game)
 	c.set = gamecheats.Set{
 		Database: db,
 		Custom:   gamecheats.ParseCustom(custom, cheats.SystemSaturn, true, testRAMSpaces),
@@ -580,5 +588,46 @@ func TestCheatFormStoresSaturnCodeAsTyped(t *testing.T) {
 	}
 	if got := c.gameSettings.Cheats.Custom[0].Code; got != "160ef100 0009" {
 		t.Errorf("stored code %q, want it as typed", got)
+	}
+}
+
+// cheatsByCart serves one game with one Action Replay set per cartridge,
+// filtered by CRC-32
+type cheatsByCart struct{}
+
+func (cheatsByCart) GameCheats(string) (content.GameCheats, bool) {
+	return content.GameCheats{Sets: []content.CheatSet{
+		{CheatFilter: content.CheatFilter{CRC32: []string{"aaaaaaaa"}}, ActionReplay: []content.GameCheat{{Name: "First", Code: "160EF100 0001"}}},
+		{CheatFilter: content.CheatFilter{CRC32: []string{"bbbbbbbb"}}, ActionReplay: []content.GameCheat{{Name: "Second", Code: "160EF100 0002"}}},
+	}}, true
+}
+
+func TestCheatsFollowSelectedCart(t *testing.T) {
+	cb := &fakeCallback{md: map[string]content.GameMetadata{"game": {Releases: []content.Release{
+		{Label: "Retail", Content: content.ContentFinal, Media: []content.Media{{CRC32: "aaaaaaaa"}}},
+		{Label: "Retail", Revision: "Rev A", Content: content.ContentFinal, Media: []content.Media{{CRC32: "bbbbbbbb"}}},
+	}}}}
+	c := NewCheatsSection(cb, cheatsByCart{}, cheats.SystemSaturn, true, testRAMSpaces, func() int { return 800 })
+	game := &storage.GameEntry{GameID: "game", Carts: []storage.GameCart{
+		{File: "a.bin", ID: "T-1", CRC32: "aaaaaaaa"},
+		{File: "b.bin", ID: "T-1", CRC32: "bbbbbbbb"},
+	}}
+	c.SetGame(game, &storage.GameSettingsFile{})
+	if len(c.set.Database) != 1 || c.set.Database[0].Name != "First" {
+		t.Fatalf("first cart: database = %+v, want First", c.set.Database)
+	}
+	if got := c.fileLabel(); got != "Retail" {
+		t.Errorf("first cart label = %q, want Retail", got)
+	}
+
+	game.SelectedCart = 1
+	content := widget.NewContainer()
+	c.followSelection()
+	c.buildLists(newFakeFocus(), content)
+	if len(c.set.Database) != 1 || c.set.Database[0].Name != "Second" {
+		t.Fatalf("second cart: database = %+v, want Second", c.set.Database)
+	}
+	if !hasText(content, "For Retail - Rev A") {
+		t.Error("second cart: file label not shown")
 	}
 }

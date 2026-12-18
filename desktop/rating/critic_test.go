@@ -20,15 +20,15 @@ func scores(v ...float64) []content.CriticScore {
 }
 
 var (
-	gamepro = content.CriticRating{Source: "GamePro", Region: "USA", Scale: 5, Scores: []content.CriticScore{
+	gamepro = content.CriticRating{Source: "GamePro", Region: "us", Scale: 5, Scores: []content.CriticScore{
 		{Category: "Graphics", Score: 4}, {Category: "Sound", Score: 4.5},
 		{Category: "Control", Score: 4}, {Category: "FunFactor", Score: 4.5},
 	}}
-	egm     = content.CriticRating{Source: "EGM", Region: "USA", Scale: 10, Scores: scores(8.5, 8, 7, 8), Combine: "average"}
-	ssmUK   = content.CriticRating{Source: "SSM UK", Region: "Europe", Scale: 100, Scores: scores(90)}
-	maniac  = content.CriticRating{Source: "MAN!AC", Region: "Europe", Scale: 100, Scores: scores(73)}
-	famitsu = content.CriticRating{Source: "Famitsu", Region: "Japan", Scale: 10, Scores: scores(8, 7, 7, 9), Combine: "total"}
-	ssmJP   = content.CriticRating{Source: "SSM JP Readers", Region: "Japan", Scale: 10, Scores: scores(8.6614)}
+	egm     = content.CriticRating{Source: "EGM", Region: "us", Scale: 10, Scores: scores(8.5, 8, 7, 8), Combine: "average"}
+	ssmUK   = content.CriticRating{Source: "SSM UK", Region: "eu", Scale: 100, Scores: scores(90)}
+	maniac  = content.CriticRating{Source: "MAN!AC", Region: "eu", Scale: 100, Scores: scores(73)}
+	famitsu = content.CriticRating{Source: "Famitsu", Region: "jp", Scale: 10, Scores: scores(8, 7, 7, 9), Combine: "total"}
+	ssmJP   = content.CriticRating{Source: "SSM JP Readers", Region: "jp", Scale: 10, Scores: scores(8.6614)}
 )
 
 // gameproText is how the gamepro review is shown
@@ -48,59 +48,59 @@ func TestCritic(t *testing.T) {
 		want    []CriticRow
 	}{
 		// Display rules
-		{"categories", []content.CriticRating{gamepro}, []string{"USA"},
+		{"categories", []content.CriticRating{gamepro}, []string{"us"},
 			[]CriticRow{{"GamePro", gameproText}}},
-		{"average", []content.CriticRating{egm}, []string{"USA"},
+		{"average", []content.CriticRating{egm}, []string{"us"},
 			[]CriticRow{{"EGM", "7.9 / 10"}}},
-		{"average of five", []content.CriticRating{rating("EGM", "USA", 10, "average", 8, 8, 8, 8, 9)}, []string{"USA"},
+		{"average of five", []content.CriticRating{rating("EGM", "us", 10, "average", 8, 8, 8, 8, 9)}, []string{"us"},
 			[]CriticRow{{"EGM", "8.2 / 10"}}},
-		{"average to one decimal", []content.CriticRating{rating("EGM", "USA", 10, "average", 8, 8, 8, 8)}, []string{"USA"},
+		{"average to one decimal", []content.CriticRating{rating("EGM", "us", 10, "average", 8, 8, 8, 8)}, []string{"us"},
 			[]CriticRow{{"EGM", "8.0 / 10"}}},
-		{"total", []content.CriticRating{famitsu}, []string{"Japan"},
+		{"total", []content.CriticRating{famitsu}, []string{"jp"},
 			[]CriticRow{{"Famitsu", "31 / 40"}}},
-		{"single at scale 100", []content.CriticRating{ssmUK}, []string{"Europe"},
+		{"single at scale 100", []content.CriticRating{ssmUK}, []string{"eu"},
 			[]CriticRow{{"SSM UK", "90%"}}},
-		{"single at another scale", []content.CriticRating{ssmJP}, []string{"Japan"},
+		{"single at another scale", []content.CriticRating{ssmJP}, []string{"jp"},
 			[]CriticRow{{"SSM JP Readers", "8.6614 / 10"}}},
-		{"single stars", []content.CriticRating{rating("Sega Power", "Europe", 5, "", 4)}, []string{"Europe"},
+		{"single stars", []content.CriticRating{rating("Sega Power", "eu", 5, "", 4)}, []string{"eu"},
 			[]CriticRow{{"Sega Power", "4 / 5"}}},
-		{"several listed at scale 100", []content.CriticRating{rating("GameFan", "USA", 100, "", 79, 81, 77, 89)}, []string{"USA"},
+		{"several listed at scale 100", []content.CriticRating{rating("GameFan", "us", 100, "", 79, 81, 77, 89)}, []string{"us"},
 			[]CriticRow{{"GameFan", "79%, 81%, 77%, 89%"}}},
-		{"several listed at another scale", []content.CriticRating{rating("Game Informer", "USA", 10, "", 8, 7.5)}, []string{"USA"},
+		{"several listed at another scale", []content.CriticRating{rating("Game Informer", "us", 10, "", 8, 7.5)}, []string{"us"},
 			[]CriticRow{{"Game Informer", "8 / 10, 7.5 / 10"}}},
-		{"unknown combine lists each score", []content.CriticRating{rating("EGM", "USA", 10, "median", 8, 7)}, []string{"USA"},
+		{"unknown combine lists each score", []content.CriticRating{rating("EGM", "us", 10, "median", 8, 7)}, []string{"us"},
 			[]CriticRow{{"EGM", "8 / 10, 7 / 10"}}},
-		{"combine ignored for a single score", []content.CriticRating{rating("EGM", "USA", 10, "total", 8)}, []string{"USA"},
+		{"combine ignored for a single score", []content.CriticRating{rating("EGM", "us", 10, "total", 8)}, []string{"us"},
 			[]CriticRow{{"EGM", "8 / 10"}}},
-		{"combine ignored with categories", []content.CriticRating{{Source: "GamePro", Region: "USA", Scale: 5, Combine: "average",
-			Scores: []content.CriticScore{{Category: "Graphics", Score: 4}, {Category: "Sound", Score: 3}}}}, []string{"USA"},
+		{"combine ignored with categories", []content.CriticRating{{Source: "GamePro", Region: "us", Scale: 5, Combine: "average",
+			Scores: []content.CriticScore{{Category: "Graphics", Score: 4}, {Category: "Sound", Score: 3}}}}, []string{"us"},
 			[]CriticRow{{"GamePro", "Graphics: 4 / 5, Sound: 3 / 5"}}},
-		{"any source is shown", []content.CriticRating{rating("Saturn Fan", "Japan", 10, "", 7)}, []string{"Japan"},
+		{"any source is shown", []content.CriticRating{rating("Saturn Fan", "jp", 10, "", 7)}, []string{"jp"},
 			[]CriticRow{{"Saturn Fan", "7 / 10"}}},
 
 		// Ratings left out
-		{"no scores", []content.CriticRating{{Source: "GamePro", Region: "USA", Scale: 5}}, []string{"USA"}, nil},
-		{"zero scale", []content.CriticRating{rating("Sega Pro", "Europe", 0, "", 80)}, []string{"Europe"}, nil},
-		{"negative scale", []content.CriticRating{rating("Sega Pro", "Europe", -100, "", 80)}, []string{"Europe"}, nil},
-		{"mixed categories", []content.CriticRating{{Source: "GamePro", Region: "USA", Scale: 5,
-			Scores: []content.CriticScore{{Category: "Graphics", Score: 4}, {Score: 3}}}}, []string{"USA"}, nil},
-		{"left out rating does not hide a later one", []content.CriticRating{rating("Sega Pro", "Europe", 0, "", 80), rating("Sega Pro", "Europe", 100, "", 82)}, []string{"Europe"},
+		{"no scores", []content.CriticRating{{Source: "GamePro", Region: "us", Scale: 5}}, []string{"us"}, nil},
+		{"zero scale", []content.CriticRating{rating("Sega Pro", "eu", 0, "", 80)}, []string{"eu"}, nil},
+		{"negative scale", []content.CriticRating{rating("Sega Pro", "eu", -100, "", 80)}, []string{"eu"}, nil},
+		{"mixed categories", []content.CriticRating{{Source: "GamePro", Region: "us", Scale: 5,
+			Scores: []content.CriticScore{{Category: "Graphics", Score: 4}, {Score: 3}}}}, []string{"us"}, nil},
+		{"left out rating does not hide a later one", []content.CriticRating{rating("Sega Pro", "eu", 0, "", 80), rating("Sega Pro", "eu", 100, "", 82)}, []string{"eu"},
 			[]CriticRow{{"Sega Pro", "82%"}}},
 
 		// Order and regions
-		{"metadata order within a region", []content.CriticRating{egm, gamepro}, []string{"USA"},
+		{"metadata order within a region", []content.CriticRating{egm, gamepro}, []string{"us"},
 			[]CriticRow{{"EGM", "7.9 / 10"}, {"GamePro", gameproText}}},
-		{"grouped by region in region order", []content.CriticRating{gamepro, ssmUK, maniac, famitsu, ssmJP}, []string{"Europe", "USA", "Japan"},
+		{"grouped by region in region order", []content.CriticRating{gamepro, ssmUK, maniac, famitsu, ssmJP}, []string{"eu", "us", "jp"},
 			[]CriticRow{{"SSM UK", "90%"}, {"MAN!AC", "73%"}, {"GamePro", gameproText}, {"Famitsu", "31 / 40"}, {"SSM JP Readers", "8.6614 / 10"}}},
-		{"european country groups under Europe", []content.CriticRating{ssmUK}, []string{"Germany"},
+		{"european country groups under Europe", []content.CriticRating{ssmUK}, []string{"de"},
 			[]CriticRow{{"SSM UK", "90%"}}},
-		{"first of a source in a region", []content.CriticRating{rating("Sega Pro", "Europe", 100, "", 80), rating("Sega Pro", "Europe", 100, "", 70)}, []string{"Europe"},
+		{"first of a source in a region", []content.CriticRating{rating("Sega Pro", "eu", 100, "", 80), rating("Sega Pro", "eu", 100, "", 70)}, []string{"eu"},
 			[]CriticRow{{"Sega Pro", "80%"}}},
-		{"same source in two regions", []content.CriticRating{rating("Mean Machines Sega", "Japan", 100, "", 77), rating("Mean Machines Sega", "Europe", 100, "", 85)}, []string{"Japan", "Europe"},
+		{"same source in two regions", []content.CriticRating{rating("Mean Machines Sega", "jp", 100, "", 77), rating("Mean Machines Sega", "eu", 100, "", 85)}, []string{"jp", "eu"},
 			[]CriticRow{{"Mean Machines Sega", "77%"}, {"Mean Machines Sega", "85%"}}},
-		{"review for a region the game lacks", []content.CriticRating{ssmUK}, []string{"USA"}, nil},
-		{"unsupported region", []content.CriticRating{gamepro}, []string{"Brazil"}, nil},
-		{"none", nil, []string{"Japan"}, nil},
+		{"review for a region the game lacks", []content.CriticRating{ssmUK}, []string{"us"}, nil},
+		{"unsupported region", []content.CriticRating{gamepro}, []string{"br"}, nil},
+		{"none", nil, []string{"jp"}, nil},
 	} {
 		if got := Critic(tc.ratings, tc.regions); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: Critic = %q, want %q", tc.name, got, tc.want)

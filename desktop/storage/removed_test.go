@@ -16,13 +16,16 @@ func useTempDataDir(t *testing.T) {
 	t.Setenv("APPDATA", dir)
 }
 
-// loadPersistedLibrary returns a library that saves to the data directory
+// loadPersistedLibrary returns a library that saves to the data directory.
+// Its pending saves are written before the test's temporary directories
+// are removed, so a background save cannot race their removal.
 func loadPersistedLibrary(t *testing.T) *Library {
 	t.Helper()
 	lib, err := LoadLibrary()
 	if err != nil {
 		t.Fatalf("LoadLibrary: %v", err)
 	}
+	t.Cleanup(lib.Flush)
 	return lib
 }
 
@@ -114,7 +117,7 @@ func TestLoadRemovedGamesSanitizes(t *testing.T) {
 func TestRemoveGamesMovesUserData(t *testing.T) {
 	useTempDataDir(t)
 	lib := loadPersistedLibrary(t)
-	lib.AddGame(GameEntry{GameID: "aaaa", Carts: []GameCart{{File: "/roms/a.sms"}}, ConsoleID: 7, Favorite: true, PlayTimeSeconds: 120, LastPlayed: 50, Added: 10})
+	lib.AddGame(GameEntry{GameID: "aaaa", Carts: []GameCart{{File: "/roms/a.sms"}}, Favorite: true, PlayTimeSeconds: 120, LastPlayed: 50, Added: 10})
 	lib.AddGame(GameEntry{
 		GameID:       "T-1",
 		Discs:        []GameDisc{{Index: 0, File: "/roms/d1.chd"}, {Index: 1, File: "/roms/d2.chd"}},
@@ -143,7 +146,7 @@ func TestRemoveGamesMovesUserData(t *testing.T) {
 		t.Fatalf("removed games = %v, want 2", removed.Games)
 	}
 	a := removed.Games["aaaa"]
-	if a == nil || !a.Favorite || a.PlayTimeSeconds != 120 || a.LastPlayed != 50 || a.ConsoleID != 7 {
+	if a == nil || !a.Favorite || a.PlayTimeSeconds != 120 || a.LastPlayed != 50 {
 		t.Errorf("removed aaaa = %+v, want user data kept", a)
 	}
 	if a != nil && (a.Carts != nil || a.Added != 0) {

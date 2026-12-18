@@ -7,13 +7,27 @@ the program driving the engine.
 ## Setup
 
 ```go
-rs, err := rumble.Parse(src)          // file -> ruleset, syntax errors
+all, err := rumble.Parse(src)                     // every variant checked
+variant, ok := all.SelectVariant(id, crc, disc)   // !ok: build not supported
+rs, err := rumble.ParseVariant(src, variant)      // the variant's ruleset
 sys := rumble.System{
     BigEndian: true,                  // the system's native byte order
     Regions:   []rumble.Region{...},  // canonical bus regions
 }
 eng, err := rumble.NewEngine(rs, sys, players)
 ```
+
+- A file's `variant` statements name the builds it supports
+  (FORMAT.md). SelectVariant takes the running build's game ID, the
+  CRC-32 of its file (8 hex digits), and its 1-based disc number (0
+  for a cartridge), and returns the variant to bind. ok is false when
+  no variant matches: the file does not support the build and the
+  host runs it without rumble. A file with no variants returns "" and
+  true, and ParseVariant with "" returns its ruleset.
+- ParseVariant returns the statements that apply to the variant with
+  per-variant const values resolved, so the engine binds one version
+  and never sees the others. The Ruleset from Parse is parsed for the
+  first variant; bind the one from ParseVariant.
 
 - Regions come from the emulator's memory map, in canonical native
   bus addresses. Every watch address in the file must land inside a
@@ -37,7 +51,7 @@ eng, err := rumble.NewEngine(rs, sys, players)
 ## Metadata
 
 ```go
-md := eng.Metadata()                  // game, gameid, system, revision
+md := eng.Metadata()                  // game, system, revision
 ```
 
 The file's metadata block, described in FORMAT.md. The engine reads
@@ -46,9 +60,8 @@ display or logging only. Every field is optional in the format: the
 strings are empty when the file omits them and Revision is 1.
 
 Nothing here identifies which file to load. The host resolves that
-itself, and `gameid` records what the author targeted rather than
-directing the lookup. A host that wants to check the two agree does
-so on its own terms, since the format mandates no filename.
+itself, since the format mandates no filename, and selects the
+variant for the running build with SelectVariant.
 
 ## Per-frame evaluation
 

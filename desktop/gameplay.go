@@ -18,6 +18,7 @@ import (
 	"github.com/user-none/eblitui/desktop/achievements"
 	"github.com/user-none/eblitui/desktop/cheats"
 	"github.com/user-none/eblitui/desktop/content"
+	"github.com/user-none/eblitui/desktop/gamecheats"
 	"github.com/user-none/eblitui/desktop/shader"
 	"github.com/user-none/eblitui/desktop/storage"
 	"github.com/user-none/eblitui/desktop/style"
@@ -106,6 +107,10 @@ type GameplayManager struct {
 	cheatSystem  cheats.System
 	cheatSpaces  cheats.Spaces // address spaces the core can access
 	cheatsSource content.CheatsSource
+	// gameMetadata returns the metadata for a game key, nil when none is
+	// set; the cheats use it to give pre-production builds no database
+	// cheats
+	gameMetadata func(key string) (content.GameMetadata, bool)
 	cheatEngine  *CheatEngine
 
 	// raConsoleID is the emulator's RetroAchievements console ID, used for
@@ -277,6 +282,16 @@ type gameLaunch struct {
 // romFile returns the path of the cartridge file the launch loads
 func (l *gameLaunch) romFile() string {
 	return l.game.Carts[l.cartIndex].File
+}
+
+// fileTarget returns the file the launch runs, for choosing its database
+// cheats and its rumble variant: its disc for a disc system, else its
+// cartridge
+func (l *gameLaunch) fileTarget(disc bool) gamecheats.Target {
+	if disc {
+		return gamecheats.TargetAt(l.game, true, l.discIndex)
+	}
+	return gamecheats.TargetAt(l.game, false, l.cartIndex)
 }
 
 // setStage stores the launch's own stage for the loading screen.
@@ -527,7 +542,7 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 	// needs the emulator's memory
 	if _, ok := emu.(coreif.Memory); ok && gm.cheatSystem != 0 {
 		l.setStage("Loading cheats")
-		l.cheatEngine = gm.loadCheats(l.gameID, emu)
+		l.cheatEngine = gm.loadCheats(l, emu)
 	}
 
 	// Starting the emulator and loading the game's achievements can be the
@@ -552,7 +567,17 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 	if l.stopRequested() {
 		return &launchFailure{message: "Launch stopped"}
 	}
-	gm.saveStateManager.SetGame(l.gameID)
+	// Saves are kept for the dump being run (storage.GameEntry.SaveLocation).
+	// Without a location, saving reports an error and nothing is loaded.
+	index := l.cartIndex
+	if gm.systemInfo.Disc {
+		index = l.discIndex
+	}
+	saveLoc, err := l.game.SaveLocation(gm.systemInfo.Disc, index)
+	if err != nil {
+		log.Printf("No save location for %s: %v", l.gameID, err)
+	}
+	gm.saveStateManager.SetGame(l.gameID, saveLoc)
 
 	// The emulation loop is paced by the framePacer (an absolute-deadline
 	// timer locked to the audio ring fill), not by audio drain. The pacer
@@ -589,7 +614,7 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 	// intensity; it needs the emulator's memory
 	if mem, ok := emu.(coreif.Memory); ok && cfg.Input.RumbleEnabled() {
 		l.setStage("Loading rumble")
-		l.rumbleEngine = gm.loadRumbleRuleset(l.gameID, l.game, l.discIndex, mem)
+		l.rumbleEngine = gm.loadRumbleRuleset(l.rumbleTarget(gm.systemInfo.Disc), mem)
 	}
 	return nil
 }
@@ -626,11 +651,7 @@ func (gm *GameplayManager) loadAchievements(l *gameLaunch) bool {
 		am.SetEmulator(mem)
 	}
 
-	// The game's own console ID, when it has one, overrides the system's
 	consoleID := uint32(gm.raConsoleID)
-	if l.game.ConsoleID != 0 {
-		consoleID = uint32(l.game.ConsoleID)
-	}
 
 	// Disc cores hash by reading sectors through the open disc (rcheevos
 	// handles the system-specific hashing); cartridge cores hash the ROM.

@@ -2,15 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package artwork reads a core's artwork index and decides which local
-// artwork files to download. The index lists, per game ID, the
-// images the artwork site serves: their type, the values that tell images
-// of one type apart (disc number, region, variant), path relative to the
-// index, size, and hashes. The index is used only when its signature file
-// holds a valid signature by one of the core's artwork keys, and a
-// downloaded image is kept only when its size and SHA-256 match the signed
-// index. A game's images are stored in its own directory under names built
-// from the entry's values, never from its path:
-// <type>[_<disc>][_<region>][_<variant>].<ext>.
+// artwork files to download. The index (version 2) lists, per game key,
+// the images the artwork site serves: their type, the values that tell
+// images of one type apart (disc number, region, label, variant), path
+// relative to the index, size, and hashes. The index is used only when its
+// signature file holds a valid signature by one of the core's artwork
+// keys, and a downloaded image is kept only when its size and SHA-256
+// match the signed index. A game's images are stored in its own directory
+// under names built from the entry's values, never from its path:
+// <type>[_<disc>][_<region>][_<label>][_<variant>].<ext>. A label marks an
+// alternative image of a type and region, such as a not-for-sale box; the
+// image without one is the main image.
 package artwork
 
 import (
@@ -43,14 +45,14 @@ import (
 )
 
 // IndexFile is the index's name, relative to the artwork base URL.
-const IndexFile = "index.json"
+const IndexFile = "index-v2.json"
 
 // SignatureFile is the name of the index's signature file, relative to the
 // artwork base URL. See the signing package for its format.
-const SignatureFile = "index.sig"
+const SignatureFile = "index-v2.sig"
 
 // IndexVersion is the index format this package reads.
-const IndexVersion = 1
+const IndexVersion = 2
 
 // MaxIndexSize is the largest index accepted: 16 MiB.
 const MaxIndexSize = 16 * 1024 * 1024
@@ -63,11 +65,11 @@ const MaxImageSize = 10 * 1024 * 1024
 var imageTypes = []string{"boxart", "boxback", "disc", "cart", "flyer", "poster"}
 
 // typeFields are the values an image type is told apart by
-var typeFields = map[string]struct{ disc, region, variant bool }{
-	"boxart":  {region: true},
-	"boxback": {region: true},
-	"disc":    {disc: true, region: true},
-	"cart":    {region: true},
+var typeFields = map[string]struct{ disc, region, label, variant bool }{
+	"boxart":  {region: true, label: true},
+	"boxback": {region: true, label: true},
+	"disc":    {disc: true, region: true, label: true},
+	"cart":    {region: true, label: true},
 	"flyer":   {variant: true},
 	"poster":  {variant: true},
 }
@@ -82,13 +84,20 @@ var typeCaptions = map[string]string{
 	"poster":  "Poster",
 }
 
+// labelCaptions name the labels on screen. A label without a caption is
+// shown as its key.
+var labelCaptions = map[string]string{
+	"mihonban":  "Mihonban",
+	"netlink":   "Net Link Game Pack",
+	"netlinked": "Net Link Edition",
+	"sampler":   "Sampler",
+	"seganet":   "SegaNet Sen'you",
+	"shokai":    "Shokai Tokutenban",
+	"taikenban": "Taikenban",
+}
+
 // httpClient fetches the index and images over HTTPS only.
 var httpClient = netutil.NewClient(netutil.HTTPTimeout)
-
-// legacyBoxArt is the box art file name used before the artwork index.
-// It is shown only when a game has no other front, and removed by Clean
-// Library once boxart.webp is present.
-const legacyBoxArt = "boxart.png"
 
 // extensions are the image file extensions accepted from the index.
 var extensions = map[string]bool{".webp": true, ".png": true, ".jpg": true}
@@ -101,32 +110,35 @@ var (
 	crcPattern     = regexp.MustCompile(`^[0-9a-f]{8}$`)
 	sha256Pattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	regionPattern  = regexp.MustCompile(`^[a-z]{2,}$`)
+	labelPattern   = regexp.MustCompile(`^[a-z0-9]+$`)
 	variantPattern = regexp.MustCompile(`^[a-z]$`)
 
-	// Local file name stems, per type
-	boxStem   = regexp.MustCompile(`^(boxart|boxback|cart)(?:_([a-z]{2,}))?$`)
-	discStem  = regexp.MustCompile(`^disc(?:_([1-9][0-9]*))?(?:_([a-z]{2,}))?$`)
+	// Local file name stems, per type. A label follows a region.
+	boxStem   = regexp.MustCompile(`^(boxart|boxback|cart)(?:_([a-z]{2,})(?:_([a-z0-9]+))?)?$`)
+	discStem  = regexp.MustCompile(`^disc(?:_([1-9][0-9]*))?(?:_([a-z]{2,})(?:_([a-z0-9]+))?)?$`)
 	flyerStem = regexp.MustCompile(`^(flyer|poster)(?:_([a-z]))?$`)
 )
 
-// File is one image in the index. Disc, Region and Variant tell images of
-// one type apart; each is set only on the types it applies to (see
-// typeFields). Disc is set when the game has more than one disc, Region
-// when the game was released in more than one region (even when only one
-// region's image is available), and Variant when the game has more than
+// File is one image in the index. Disc, Region, Label and Variant tell
+// images of one type apart; each is set only on the types it applies to
+// (see typeFields). Region is the metadata region code of the image, such
+// as "jp", "eu" or "de"; Label marks an alternative image of the type and
+// region and needs a region; Disc is the disc number when the product's
+// images are numbered by disc; Variant is set when the game has more than
 // one image of that type.
 type File struct {
 	Type    string `json:"type"`
 	Path    string `json:"path"`
 	Disc    int    `json:"disc,omitempty"`    // disc number, 1 and up
 	Region  string `json:"region,omitempty"`  // lower case letters, such as "us"
+	Label   string `json:"label,omitempty"`   // lower case letters and digits, such as "seganet"
 	Variant string `json:"variant,omitempty"` // one lower case letter
 	Size    int64  `json:"size"`
 	CRC32   string `json:"crc32"`
 	SHA256  string `json:"sha256"`
 }
 
-// Index is a parsed artwork index.
+// Index is a parsed artwork index: the images of each game, by game key.
 type Index struct {
 	Version int               `json:"version"`
 	Games   map[string][]File `json:"games"`
@@ -188,6 +200,9 @@ func checkFile(f File) error {
 	if f.Region != "" && (!fields.region || !regionPattern.MatchString(f.Region)) {
 		return fmt.Errorf("invalid region %q for %q", f.Region, f.Path)
 	}
+	if f.Label != "" && (!fields.label || f.Region == "" || !labelPattern.MatchString(f.Label)) {
+		return fmt.Errorf("invalid label %q for %q", f.Label, f.Path)
+	}
 	if f.Variant != "" && (!fields.variant || !variantPattern.MatchString(f.Variant)) {
 		return fmt.Errorf("invalid variant %q for %q", f.Variant, f.Path)
 	}
@@ -231,10 +246,16 @@ func FileURL(baseURL, p string) (string, error) {
 	return u.JoinPath(strings.Split(p, "/")...).String(), nil
 }
 
+// ErrIndexDownload is wrapped by the error FetchIndex returns when the
+// index or its signature file could not be downloaded, as opposed to an
+// index that was downloaded but does not verify or parse.
+var ErrIndexDownload = errors.New("artwork index could not be downloaded")
+
 // FetchIndex downloads the index and its signature file under baseURL,
 // checks that the signature file holds a valid signature of the index by
 // one of keys, and only then parses the index. Without keys, or when the
-// signature does not verify, no index is returned.
+// signature does not verify, no index is returned. A failed download
+// returns an error wrapping ErrIndexDownload.
 func FetchIndex(baseURL string, keys signing.Keys) (*Index, error) {
 	if keys.Empty() {
 		return nil, errors.New("no keys to verify the artwork index")
@@ -249,11 +270,11 @@ func FetchIndex(baseURL string, keys signing.Keys) (*Index, error) {
 	}
 	sig, err := netutil.Download(httpClient, sigURL, signing.MaxSignatureSize)
 	if err != nil {
-		return nil, fmt.Errorf("artwork index signature: %w", err)
+		return nil, fmt.Errorf("%w: signature: %w", ErrIndexDownload, err)
 	}
 	data, err := netutil.Download(httpClient, indexURL, MaxIndexSize)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrIndexDownload, err)
 	}
 	if !signing.Verify(data, sig, keys) {
 		return nil, errors.New("artwork index signature does not verify")
@@ -279,14 +300,15 @@ func Download(baseURL, dir string, f File) error {
 	return storage.AtomicWriteFile(filepath.Join(dir, LocalName(f)), data)
 }
 
-// Files returns a game's index entries whose type is one of types, in index
-// order. Types this build does not know are never returned.
-func (ix *Index) Files(gameID string, types []string) []File {
+// Files returns the index entries of the game with key gameKey whose type
+// is one of types, in index order. Types this build does not know are
+// never returned.
+func (ix *Index) Files(gameKey string, types []string) []File {
 	if ix == nil {
 		return nil
 	}
 	var out []File
-	for _, f := range ix.Games[gameID] {
+	for _, f := range ix.Games[gameKey] {
 		if _, known := typeFields[f.Type]; known && slices.Contains(types, f.Type) {
 			out = append(out, f)
 		}
@@ -313,8 +335,9 @@ func DownloadTypes(setting string) []string {
 
 // LocalName returns the file name an image is stored under in its game's
 // directory, built from the entry's values and its path's extension:
-// <type>[_<disc>][_<region>][_<variant>].<ext>, such as "disc_2_eu.webp".
-// Parse has checked the values, so the name is a plain file name.
+// <type>[_<disc>][_<region>][_<label>][_<variant>].<ext>, such as
+// "disc_2_eu.webp" or "boxart_jp_seganet.webp". Parse has checked the
+// values, so the name is a plain file name.
 func LocalName(f File) string {
 	name := f.Type
 	if f.Disc > 0 {
@@ -322,6 +345,9 @@ func LocalName(f File) string {
 	}
 	if f.Region != "" {
 		name += "_" + f.Region
+	}
+	if f.Label != "" {
+		name += "_" + f.Label
 	}
 	if f.Variant != "" {
 		name += "_" + f.Variant
@@ -336,6 +362,7 @@ type LocalFile struct {
 	Type    string
 	Disc    int
 	Region  string
+	Label   string
 	Variant string
 }
 
@@ -344,11 +371,10 @@ type LocalFile struct {
 // then the discs, carts, flyers and posters. Covers are grouped by region,
 // each region's front before its back; discs are grouped by region, each in
 // disc number order; carts are grouped by region; flyers and posters are in
-// variant order. Regions are
+// variant order. Within a region the images without a label come first,
+// then each label's in label order. Regions are
 // ordered by regionRank with preferred, a storage.BoxArtRegion* setting,
-// first. The legacy boxart.png is listed only when the game has no other
-// front, after the other covers. When two files carry the same values, the
-// .webp one is used. Other files are ignored. A missing or empty directory
+// first. When two files carry the same values, the .webp one is used. Other files are ignored. A missing or empty directory
 // gives nil.
 func LocalFiles(dir, preferred string) []LocalFile {
 	entries, err := os.ReadDir(dir)
@@ -356,8 +382,8 @@ func LocalFiles(dir, preferred string) []LocalFile {
 		return nil
 	}
 	type key struct {
-		typ, region, variant string
-		disc                 int
+		typ, region, label, variant string
+		disc                        int
 	}
 	found := map[key]LocalFile{}
 	for _, e := range entries {
@@ -371,23 +397,14 @@ func LocalFiles(dir, preferred string) []LocalFile {
 			continue
 		}
 		f.Path = filepath.Join(dir, name)
-		k := key{f.Type, f.Region, f.Variant, f.Disc}
+		k := key{f.Type, f.Region, f.Label, f.Variant, f.Disc}
 		if prev, dup := found[k]; dup && strings.ToLower(filepath.Ext(prev.Path)) == ".webp" {
 			continue
 		}
 		found[k] = f
 	}
-	fronts := 0
-	for _, f := range found {
-		if f.Type == "boxart" {
-			fronts++
-		}
-	}
 	out := make([]LocalFile, 0, len(found))
 	for _, f := range found {
-		if isLegacyBoxArt(f) && fronts > 1 {
-			continue
-		}
 		out = append(out, f)
 	}
 	if len(out) == 0 {
@@ -397,10 +414,13 @@ func LocalFiles(dir, preferred string) []LocalFile {
 		if c := cmp.Compare(typeGroup(a.Type), typeGroup(b.Type)); c != 0 {
 			return c
 		}
-		if c := cmp.Compare(fileRank(a, preferred), fileRank(b, preferred)); c != 0 {
+		if c := cmp.Compare(regionRank(a.Region, preferred), regionRank(b.Region, preferred)); c != 0 {
 			return c
 		}
 		if c := cmp.Compare(a.Region, b.Region); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Label, b.Label); c != 0 {
 			return c
 		}
 		if c := cmp.Compare(slices.Index(imageTypes, a.Type), slices.Index(imageTypes, b.Type)); c != 0 {
@@ -423,20 +443,15 @@ func typeGroup(typ string) int {
 	return slices.Index(imageTypes, typ)
 }
 
-// isLegacyBoxArt reports whether f is the legacy box art file
-func isLegacyBoxArt(f LocalFile) bool {
-	return f.Type == "boxart" && filepath.Base(f.Path) == legacyBoxArt
-}
-
 // parseLocalName reads the values from a local file name without its
 // extension. ok is false when the name does not follow LocalName for a
 // known type.
 func parseLocalName(stem string) (f LocalFile, ok bool) {
 	if m := boxStem.FindStringSubmatch(stem); m != nil {
-		return LocalFile{Type: m[1], Region: m[2]}, true
+		return LocalFile{Type: m[1], Region: m[2], Label: m[3]}, true
 	}
 	if m := discStem.FindStringSubmatch(stem); m != nil {
-		f = LocalFile{Type: "disc", Region: m[2]}
+		f = LocalFile{Type: "disc", Region: m[2], Label: m[3]}
 		if m[1] != "" {
 			n, err := strconv.Atoi(m[1])
 			if err != nil {
@@ -450,15 +465,6 @@ func parseLocalName(stem string) (f LocalFile, ok bool) {
 		return LocalFile{Type: m[1], Variant: m[2]}, true
 	}
 	return LocalFile{}, false
-}
-
-// fileRank orders the images of one display group: by regionRank, with
-// the legacy box art after every other image
-func fileRank(f LocalFile, preferred string) int {
-	if isLegacyBoxArt(f) {
-		return len(region.All) + 3
-	}
-	return regionRank(f.Region, preferred)
 }
 
 // regionRank orders regions: preferred first, then the other supported
@@ -477,8 +483,9 @@ func regionRank(r, preferred string) int {
 }
 
 // Caption returns the on-screen name of a local image, such as "Front",
-// "Disc 2 (USA)" or "Flyer B". A region other than USA, Japan and Europe
-// is shown as "Other".
+// "Disc 2 (USA)", "Front (Germany)", "Disc (Japan, SegaNet Sen'you)" or
+// "Flyer B": the region by its metadata name and the label by its caption
+// (labelCaptions), or the code or key itself when it has none.
 func Caption(f LocalFile) string {
 	s := typeCaptions[f.Type]
 	if f.Disc > 0 {
@@ -487,12 +494,19 @@ func Caption(f LocalFile) string {
 	if f.Variant != "" {
 		s += " " + strings.ToUpper(f.Variant)
 	}
+	var parts []string
 	if f.Region != "" {
-		name := "Other"
-		if region.Supported(f.Region) {
-			name = region.DisplayName(f.Region)
+		parts = append(parts, region.MetadataName(f.Region))
+	}
+	if f.Label != "" {
+		name, ok := labelCaptions[f.Label]
+		if !ok {
+			name = f.Label
 		}
-		s += " (" + name + ")"
+		parts = append(parts, name)
+	}
+	if len(parts) > 0 {
+		s += " (" + strings.Join(parts, ", ") + ")"
 	}
 	return s
 }
@@ -583,30 +597,21 @@ func fileCRC32(p string) (string, error) {
 	return fmt.Sprintf("%08x", h.Sum32()), nil
 }
 
-// SupersededBoxArt returns the legacy boxart.png in the game directory dir
-// when boxart.webp is also there, the only artwork Clean Library removes.
-// ok is false when either file is missing.
-func SupersededBoxArt(dir string) (path string, ok bool) {
-	webp, err := os.Stat(filepath.Join(dir, "boxart.webp"))
-	if err != nil || !webp.Mode().IsRegular() {
-		return "", false
-	}
-	legacy := filepath.Join(dir, legacyBoxArt)
-	info, err := os.Stat(legacy)
-	if err != nil || !info.Mode().IsRegular() {
-		return "", false
-	}
-	return legacy, true
-}
-
 // BoxArtPath returns the path of the front cover shown for a game in its
-// game directory dir: the first front in LocalFiles order for preferred,
-// one of region.All. That is the preferred region's front,
+// game directory dir: the first front without a label in LocalFiles order
+// for preferred, one of region.All. That is the preferred region's front,
 // then the other regions' in regionRank order, then a front with no
-// region, then the legacy boxart.png. When the game has no front, the
-// boxart.webp path is returned.
+// region. A labeled front, an alternative such
+// as a not-for-sale box, is used only when the game has no other front.
+// When the game has no front, the boxart.webp path is returned.
 func BoxArtPath(dir, preferred string) string {
-	for _, f := range LocalFiles(dir, preferred) {
+	files := LocalFiles(dir, preferred)
+	for _, f := range files {
+		if f.Type == "boxart" && f.Label == "" {
+			return f.Path
+		}
+	}
+	for _, f := range files {
 		if f.Type == "boxart" {
 			return f.Path
 		}
