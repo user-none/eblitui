@@ -3,12 +3,12 @@
 
 package desktop
 
-import "github.com/user-none/eblitui/desktop/content"
+import "io/fs"
 
 // Emulator describes the application built around a core: its identity,
 // where it keeps its data, the content it supplies or downloads, and the
 // keys that verify what it downloads. The core itself is described by
-// coreif.SystemInfo. A nil source or config turns that feature off.
+// coreif.SystemInfo. A nil file system or config turns that feature off.
 type Emulator struct {
 	Name        string // window title and RetroAchievements client name
 	Version     string // running version
@@ -27,9 +27,18 @@ type Emulator struct {
 	Update  *UpdateConfig  // where releases are published; nil or no keys turns update checks off
 	Artwork *ArtworkConfig // where artwork is published; nil turns artwork downloads off
 
-	Metadata content.MetadataSource // game metadata; nil shows file names only
-	Cheats   content.CheatsSource   // database cheats; nil offers custom cheats only
-	Rumble   content.RumbleSource   // rumble files; nil turns rumble off
+	// Metadata holds the game metadata, one <game key>.json file per
+	// title (see content.GameMetadata); nil shows file names only. It is
+	// read once at startup and then dropped.
+	Metadata fs.FS
+
+	// Cheats holds the database cheats, one <game key>.json file per
+	// game (see content.GameCheats); nil offers custom cheats only.
+	Cheats fs.FS
+
+	// Rumble holds the rumble files, one <game key>.erumble file per game
+	// (see the rumble module); nil turns rumble off.
+	Rumble fs.FS
 }
 
 // ArtworkConfig is where an emulator's artwork is published.

@@ -60,7 +60,7 @@ func rumbleAllowed(releases []content.Release) bool {
 // variant of the file, gets none. A file that fails to parse or bind is
 // logged and treated as absent.
 func (gm *GameplayManager) loadRumbleRuleset(t rumbleTarget, mem coreif.Memory) *rumble.Engine {
-	if gm.rumbleSource == nil {
+	if gm.rumbleFiles == nil {
 		return nil
 	}
 	var md content.GameMetadata
@@ -70,7 +70,7 @@ func (gm *GameplayManager) loadRumbleRuleset(t rumbleTarget, mem coreif.Memory) 
 	if !rumbleAllowed(metadata.ReleasesByCRC(md, t.CRC32, t.Disc)) {
 		return nil
 	}
-	src, ok := gm.rumbleSource.GameRumble(t.Key)
+	src, ok := content.ReadGameRumble(gm.rumbleFiles, t.Key)
 	if !ok {
 		return nil
 	}

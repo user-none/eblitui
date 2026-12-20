@@ -307,10 +307,12 @@ func (a *App) initStorage() error {
 	return nil
 }
 
-// initMetadata creates the metadata manager, loading all of the core's game
-// metadata once for the session.
+// initMetadata creates the metadata manager, loading all of the
+// emulator's game metadata once for the session. The metadata files are
+// not read again, so the file system is dropped to free what it holds.
 func (a *App) initMetadata() {
-	a.metadata = metadata.NewMetadataManager(a.emu.Metadata)
+	a.metadata = metadata.NewMetadataManager(content.ReadAllGameMetadata(a.emu.Metadata))
+	a.emu.Metadata = nil
 }
 
 // initManagers creates the managers that do not depend on config or

@@ -4,20 +4,31 @@
 package gamecheats
 
 import (
+	"encoding/json"
 	"errors"
+	"io/fs"
 	"testing"
+	"testing/fstest"
 
 	"github.com/user-none/eblitui/desktop/cheats"
 	"github.com/user-none/eblitui/desktop/content"
 	"github.com/user-none/eblitui/desktop/storage"
 )
 
-// fakeProvider serves cheats for the game keys in its map.
-type fakeProvider map[string]content.GameCheats
+// cheatFiles is a file system of cheat files, a <key>.json file for each
+// game key in its map.
+type cheatFiles map[string]content.GameCheats
 
-func (f fakeProvider) GameCheats(key string) (content.GameCheats, bool) {
-	gc, ok := f[key]
-	return gc, ok
+func (f cheatFiles) Open(name string) (fs.File, error) {
+	files := fstest.MapFS{}
+	for key, gc := range f {
+		data, err := json.Marshal(gc)
+		if err != nil {
+			return nil, err
+		}
+		files[key+".json"] = &fstest.MapFile{Data: data}
+	}
+	return files.Open(name)
 }
 
 // one returns cheats with a single unfiltered set of Action Replay cheats.
@@ -28,8 +39,8 @@ func one(list ...content.GameCheat) content.GameCheats {
 // key returns a Target with only the entry key.
 func key(k string) Target { return Target{Key: k} }
 
-func TestLoadFromProvider(t *testing.T) {
-	p := fakeProvider{"game": one(
+func TestLoadFromCheatFiles(t *testing.T) {
+	p := cheatFiles{"game": one(
 		content.GameCheat{Name: "Lives", Code: "160EF100 0009"},
 		content.GameCheat{Name: "Broken", Code: "not a code"},
 		content.GameCheat{Name: "Time", Code: "160C5238 0000\n360C523A 0063"},
@@ -51,7 +62,7 @@ func TestLoadFromProvider(t *testing.T) {
 		t.Errorf("game without an entry: database = %+v, want none", s.Database)
 	}
 	if s := Load(key("game"), content.GameMetadata{}, nil, settings, cheats.SystemSaturn, true, ramSpaces); s.Database != nil {
-		t.Errorf("nil provider: database = %+v, want none", s.Database)
+		t.Errorf("no cheat files: database = %+v, want none", s.Database)
 	}
 }
 
@@ -115,7 +126,7 @@ func TestNameOfID(t *testing.T) {
 }
 
 func TestLoadLeavesOutUnsupportedSpaces(t *testing.T) {
-	p := fakeProvider{"game": one(
+	p := cheatFiles{"game": one(
 		content.GameCheat{Name: "RAM", Code: "FFFE5E:0001"},
 		content.GameCheat{Name: "ROM", Code: "RHDT-C6VJ"},
 		content.GameCheat{Name: "ROM and RAM", Code: "01C728:4E71\nFFFE5E:0001"},
@@ -152,7 +163,7 @@ func TestLoadMasterCode(t *testing.T) {
 	gc := one(content.GameCheat{Name: "Invincibility", Code: "AVNT-CA8L"})
 	gc.MasterCodes = []content.MasterCode{{Code: "REDT-C6X2", Required: true}}
 
-	s := Load(key("game"), content.GameMetadata{}, fakeProvider{"game": gc}, settings, cheats.SystemMegaDrive, true, all)
+	s := Load(key("game"), content.GameMetadata{}, cheatFiles{"game": gc}, settings, cheats.SystemMegaDrive, true, all)
 	if s.Master == nil || s.Master.ID != "REDT-C6X2" || s.Master.Name != "Master code" {
 		t.Fatalf("master = %+v, want the master code", s.Master)
 	}
@@ -166,11 +177,11 @@ func TestLoadMasterCode(t *testing.T) {
 		"invalid":      {Code: "NOT A CODE", Required: true},
 	} {
 		g := content.GameCheats{MasterCodes: []content.MasterCode{m}}
-		if s := Load(key("x"), content.GameMetadata{}, fakeProvider{"x": g}, settings, cheats.SystemMegaDrive, true, all); s.Master != nil {
+		if s := Load(key("x"), content.GameMetadata{}, cheatFiles{"x": g}, settings, cheats.SystemMegaDrive, true, all); s.Master != nil {
 			t.Errorf("%s: master = %+v, want none", name, s.Master)
 		}
 	}
-	if s := Load(key("game"), content.GameMetadata{}, fakeProvider{"game": gc}, settings, cheats.SystemMegaDrive, true, ramSpaces); s.Master != nil {
+	if s := Load(key("game"), content.GameMetadata{}, cheatFiles{"game": gc}, settings, cheats.SystemMegaDrive, true, ramSpaces); s.Master != nil {
 		t.Errorf("no ROM access: master = %+v, want none", s.Master)
 	}
 }
@@ -294,7 +305,7 @@ func TestLoadFiltersSets(t *testing.T) {
 		{Content: content.ContentFinal, Media: []content.Media{{CRC32: "aaaaaaaa"}, {CRC32: "bbbbbbbb"}, {CRC32: "cccccccc"}}},
 		{Content: "proto", Media: []content.Media{{CRC32: "dddddddd"}}},
 	}}
-	p := fakeProvider{"game": gc}
+	p := cheatFiles{"game": gc}
 	all := cheats.SpaceSet(cheats.SpaceBus, cheats.SpaceFlat, cheats.SpaceROM)
 	settings := &storage.GameSettingsFile{}
 	names := func(s Set) []string {

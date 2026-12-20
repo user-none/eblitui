@@ -4,7 +4,9 @@
 package desktop
 
 import (
+	"encoding/json"
 	"testing"
+	"testing/fstest"
 
 	"github.com/user-none/eblitui/coreif"
 	"github.com/user-none/eblitui/desktop/cheats"
@@ -234,10 +236,16 @@ func cartLaunch(key string) *gameLaunch {
 	return &gameLaunch{gameID: key, game: &storage.GameEntry{GameID: key, Carts: []storage.GameCart{{File: "game.bin"}}}}
 }
 
-// fixedCheats serves one game's cheats
-type fixedCheats struct{ gc content.GameCheats }
-
-func (f fixedCheats) GameCheats(string) (content.GameCheats, bool) { return f.gc, true }
+// cheatFile returns a file system holding gc as the cheat file of the
+// game key
+func cheatFile(t *testing.T, key string, gc content.GameCheats) fstest.MapFS {
+	t.Helper()
+	data, err := json.Marshal(gc)
+	if err != nil {
+		t.Fatalf("marshal cheats: %v", err)
+	}
+	return fstest.MapFS{key + ".json": {Data: data}}
+}
 
 func TestLoadCheatsWritesROMAndKeepsRAM(t *testing.T) {
 	useTempDataDir(t)
@@ -250,10 +258,10 @@ func TestLoadCheatsWritesROMAndKeepsRAM(t *testing.T) {
 		t.Fatalf("SaveGameSettings: %v", err)
 	}
 	gm := &GameplayManager{
-		cheatSystem:  cheats.SystemMegaDrive,
-		cheatSpaces:  cheats.SpaceSet(cheats.SpaceBus, cheats.SpaceFlat, cheats.SpaceROM),
-		cheatsSource: fixedCheats{content.GameCheats{Sets: []content.CheatSet{{GameGenie: []content.GameCheat{{Name: "Database", Code: "000200:4E71"}}}}}},
-		systemInfo:   coreif.SystemInfo{BigEndianMemory: true},
+		cheatSystem: cheats.SystemMegaDrive,
+		cheatSpaces: cheats.SpaceSet(cheats.SpaceBus, cheats.SpaceFlat, cheats.SpaceROM),
+		cheatFiles:  cheatFile(t, "MK-1079-00", content.GameCheats{Sets: []content.CheatSet{{GameGenie: []content.GameCheat{{Name: "Database", Code: "000200:4E71"}}}}}),
+		systemInfo:  coreif.SystemInfo{BigEndianMemory: true},
 	}
 	emu := &romEmulator{cheatROM: cheatROM{rom: make([]byte, 0x400)}}
 
@@ -278,13 +286,13 @@ func TestLoadCheatsAppliesRequiredMasterCode(t *testing.T) {
 	gm := &GameplayManager{
 		cheatSystem: cheats.SystemMegaDrive,
 		cheatSpaces: cheats.SpaceSet(cheats.SpaceBus, cheats.SpaceFlat, cheats.SpaceROM),
-		cheatsSource: fixedCheats{content.GameCheats{
+		cheatFiles: cheatFile(t, "T-83096-00", content.GameCheats{
 			MasterCodes: []content.MasterCode{{Code: "000200:6002", Required: true}},
 			Sets: []content.CheatSet{{ActionReplay: []content.GameCheat{
 				{Name: "ROM", Code: "000300:4E71"},
 				{Name: "RAM", Code: "FFFE5E:0001"},
 			}}},
-		}},
+		}),
 		systemInfo: coreif.SystemInfo{BigEndianMemory: true},
 	}
 

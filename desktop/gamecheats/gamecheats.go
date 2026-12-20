@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package gamecheats loads a game's cheats: the database cheats from the
-// emulator's cheats source and the custom cheats from its settings file.
+// emulator's cheat files and the custom cheats from its settings file.
 // Both the Cheats page and the cheat engine use it, so they agree on
 // which cheats exist and which are on.
 package gamecheats
 
 import (
+	"io/fs"
 	"slices"
 	"strings"
 
@@ -27,16 +28,16 @@ type Custom struct {
 
 // Set is a game's cheats
 type Set struct {
-	Database []cheats.Cheat // cheats from the emulator's source that can be applied
+	Database []cheats.Cheat // cheats from the emulator's cheat files that can be applied
 	Custom   []Custom       // custom cheats in settings order
-	// Master is the game's master code when its cheats source marks it
+	// Master is the game's master code when its cheat file marks it
 	// required and it can be applied, nil otherwise. It is not listed;
 	// Applied adds it in front of enabled cheats that change ROM.
 	Master *cheats.Cheat
 }
 
 // Target is the file a game's database cheats are chosen for: the entry
-// key, which names the cheats source entry, and the game ID and CRC-32 of
+// key, which names the game's cheat file, and the game ID and CRC-32 of
 // the cartridge or disc. ID and CRC32 are empty when the row has none.
 type Target struct {
 	Key   string
@@ -152,17 +153,18 @@ func databaseList(gc content.GameCheats, t Target) []content.GameCheat {
 	return out
 }
 
-// Load gets the database cheats for the build t from provider and parses
-// the custom cheats in settings. md is the game's metadata (the zero value
-// when it has none): a build that it lists only in pre-production releases
-// gets no database cheats (see DatabaseCheatsAllowed). sys and bigEndian
-// are the core's cheat system and memory byte order, and spaces the
-// address spaces the core can access. A nil provider, or one with no entry
-// for the game, means the game has no database cheats.
-func Load(t Target, md content.GameMetadata, provider content.CheatsSource, settings *storage.GameSettingsFile, sys cheats.System, bigEndian bool, spaces cheats.Spaces) Set {
+// Load gets the database cheats for the build t from the cheat files in
+// db and parses the custom cheats in settings. md is the game's metadata
+// (the zero value when it has none): a build that it lists only in
+// pre-production releases gets no database cheats (see
+// DatabaseCheatsAllowed). sys and bigEndian are the core's cheat system
+// and memory byte order, and spaces the address spaces the core can
+// access. A nil db, or one with no file for the game, means the game has
+// no database cheats.
+func Load(t Target, md content.GameMetadata, db fs.FS, settings *storage.GameSettingsFile, sys cheats.System, bigEndian bool, spaces cheats.Spaces) Set {
 	var s Set
-	if provider != nil && DatabaseCheatsAllowed(metadata.ReleasesByCRC(md, t.CRC32, t.Disc)) {
-		if gc, ok := provider.GameCheats(t.Key); ok {
+	if db != nil && DatabaseCheatsAllowed(metadata.ReleasesByCRC(md, t.CRC32, t.Disc)) {
+		if gc, ok := content.ReadGameCheats(db, t.Key); ok {
 			s.Database = ParseDatabase(databaseList(gc, t), sys, bigEndian, spaces)
 			if m, ok := masterFor(gc.MasterCodes, t); ok && m.Required {
 				s.Master = parseMaster(m.Code, sys, bigEndian, spaces)

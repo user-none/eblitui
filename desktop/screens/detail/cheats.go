@@ -6,6 +6,7 @@ package detail
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"strings"
 	"unicode/utf8"
@@ -56,7 +57,7 @@ type cheatForm struct {
 // and kept until the next SetGame.
 type CheatsSection struct {
 	callback     types.ScreenCallback
-	provider     content.CheatsSource // the emulator's database cheats, nil when it has none
+	cheatFiles   fs.FS // the emulator's database cheat files, nil when it has none
 	system       cheats.System
 	bigEndian    bool          // byte order of the core's memory
 	spaces       cheats.Spaces // address spaces the core's cheats can use
@@ -76,15 +77,15 @@ type CheatsSection struct {
 	save func(gameID string, settings *storage.GameSettingsFile) error
 }
 
-// NewCheatsSection creates the Cheats page. provider supplies the
-// database cheats, nil when the core has none. system is the core's cheat
+// NewCheatsSection creates the Cheats page. cheatFiles holds the
+// database cheat files, nil when the core has none. system is the core's cheat
 // system and bigEndian the byte order of the core's memory, which cheats
 // are converted to. spaces are the address spaces the core's cheats can
 // use. contentWidth returns the width of the page content area.
-func NewCheatsSection(callback types.ScreenCallback, provider content.CheatsSource, system cheats.System, bigEndian bool, spaces cheats.Spaces, contentWidth func() int) *CheatsSection {
+func NewCheatsSection(callback types.ScreenCallback, cheatFiles fs.FS, system cheats.System, bigEndian bool, spaces cheats.Spaces, contentWidth func() int) *CheatsSection {
 	return &CheatsSection{
 		callback:     callback,
-		provider:     provider,
+		cheatFiles:   cheatFiles,
 		system:       system,
 		bigEndian:    bigEndian,
 		spaces:       spaces,
@@ -114,10 +115,10 @@ func (c *CheatsSection) SetGame(game *storage.GameEntry, gameSettings *storage.G
 func (c *CheatsSection) load() {
 	c.target = gamecheats.SelectedTarget(c.game)
 	var md content.GameMetadata
-	if c.provider != nil {
+	if c.cheatFiles != nil {
 		md, _ = c.callback.GameMetadata(c.game.GameID)
 	}
-	c.set = gamecheats.Load(c.target, md, c.provider, c.gameSettings, c.system, c.bigEndian, c.spaces)
+	c.set = gamecheats.Load(c.target, md, c.cheatFiles, c.gameSettings, c.system, c.bigEndian, c.spaces)
 }
 
 // followSelection reloads the cheats when the game's selected cartridge

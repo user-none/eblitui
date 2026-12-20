@@ -6,6 +6,7 @@ package detail
 import (
 	"errors"
 	"testing"
+	"testing/fstest"
 
 	"github.com/ebitenui/ebitenui/event"
 	"github.com/ebitenui/ebitenui/widget"
@@ -591,23 +592,18 @@ func TestCheatFormStoresSaturnCodeAsTyped(t *testing.T) {
 	}
 }
 
-// cheatsByCart serves one game with one Action Replay set per cartridge,
-// filtered by CRC-32
-type cheatsByCart struct{}
-
-func (cheatsByCart) GameCheats(string) (content.GameCheats, bool) {
-	return content.GameCheats{Sets: []content.CheatSet{
-		{CheatFilter: content.CheatFilter{CRC32: []string{"aaaaaaaa"}}, ActionReplay: []content.GameCheat{{Name: "First", Code: "160EF100 0001"}}},
-		{CheatFilter: content.CheatFilter{CRC32: []string{"bbbbbbbb"}}, ActionReplay: []content.GameCheat{{Name: "Second", Code: "160EF100 0002"}}},
-	}}, true
-}
+// cheatsByCart holds the cheat file of one game with one Action Replay
+// set per cartridge, filtered by CRC-32
+var cheatsByCart = fstest.MapFS{"game.json": {Data: []byte(`{"sets": [
+	{"crc32": ["aaaaaaaa"], "action_replay": [{"name": "First", "code": "160EF100 0001"}]},
+	{"crc32": ["bbbbbbbb"], "action_replay": [{"name": "Second", "code": "160EF100 0002"}]}]}`)}}
 
 func TestCheatsFollowSelectedCart(t *testing.T) {
 	cb := &fakeCallback{md: map[string]content.GameMetadata{"game": {Releases: []content.Release{
 		{Label: "Retail", Content: content.ContentFinal, Media: []content.Media{{CRC32: "aaaaaaaa"}}},
 		{Label: "Retail", Revision: "Rev A", Content: content.ContentFinal, Media: []content.Media{{CRC32: "bbbbbbbb"}}},
 	}}}}
-	c := NewCheatsSection(cb, cheatsByCart{}, cheats.SystemSaturn, true, testRAMSpaces, func() int { return 800 })
+	c := NewCheatsSection(cb, cheatsByCart, cheats.SystemSaturn, true, testRAMSpaces, func() int { return 800 })
 	game := &storage.GameEntry{GameID: "game", Carts: []storage.GameCart{
 		{File: "a.bin", ID: "T-1", CRC32: "aaaaaaaa"},
 		{File: "b.bin", ID: "T-1", CRC32: "bbbbbbbb"},

@@ -6,6 +6,7 @@ package desktop
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io/fs"
 	"log"
 	"slices"
 	"sync"
@@ -91,9 +92,9 @@ type GameplayManager struct {
 	autoSaving       atomic.Bool // set while the auto-save goroutine writes
 	autoSaveWg       sync.WaitGroup
 
-	// Rumble. rumbleSource supplies the .erumble files (nil when none);
+	// Rumble. rumbleFiles holds the .erumble files (nil when none);
 	// rumbleEngine serves the game's file.
-	rumbleSource     content.RumbleSource
+	rumbleFiles      fs.FS
 	rumbleEngine     *rumble.Engine
 	pendingMotor     []rumble.MotorState
 	pendingMotorSet  bool
@@ -101,12 +102,12 @@ type GameplayManager struct {
 	rumbleActivePads map[int]bool // Ebiten thread only: players vibrating last frame
 
 	// Cheats. cheatSystem is the emulator's cheat system (0 when cheats are
-	// off); cheatsSource supplies the database cheats (nil when none);
+	// off); cheatFiles holds the database cheat files (nil when none);
 	// cheatEngine applies the game's enabled cheats each frame, nil when
 	// none are on.
-	cheatSystem  cheats.System
-	cheatSpaces  cheats.Spaces // address spaces the core can access
-	cheatsSource content.CheatsSource
+	cheatSystem cheats.System
+	cheatSpaces cheats.Spaces // address spaces the core can access
+	cheatFiles  fs.FS
 	// gameMetadata returns the metadata for a game key, nil when none is
 	// set; the cheats use it to give pre-production builds no database
 	// cheats
@@ -161,8 +162,8 @@ func NewGameplayManager(
 	achievementManager *achievements.Manager,
 	cheatSystem cheats.System,
 	cheatSpaces cheats.Spaces,
-	cheatsSource content.CheatsSource,
-	rumbleSource content.RumbleSource,
+	cheatFiles fs.FS,
+	rumbleFiles fs.FS,
 	raConsoleID int,
 	onExitToLibrary func(),
 	onExitApp func(),
@@ -185,8 +186,8 @@ func NewGameplayManager(
 		achievementManager: achievementManager,
 		cheatSystem:        cheatSystem,
 		cheatSpaces:        cheatSpaces,
-		cheatsSource:       cheatsSource,
-		rumbleSource:       rumbleSource,
+		cheatFiles:         cheatFiles,
+		rumbleFiles:        rumbleFiles,
 		raConsoleID:        raConsoleID,
 		onExitToLibrary:    onExitToLibrary,
 		onExitApp:          onExitApp,

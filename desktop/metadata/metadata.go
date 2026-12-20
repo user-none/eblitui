@@ -20,14 +20,11 @@ type MetadataManager struct {
 	ids   map[string]string // game ID -> key of the title listing it as its own
 }
 
-// NewMetadataManager creates a metadata manager. When source is not nil,
-// all of its game metadata is loaded once here; the maps are read-only
-// afterwards, so lookups are safe from any goroutine.
-func NewMetadataManager(source content.MetadataSource) *MetadataManager {
-	m := &MetadataManager{ids: map[string]string{}}
-	if source != nil {
-		m.games = source.AllGameMetadata()
-	}
+// NewMetadataManager creates a metadata manager over games, every title's
+// metadata keyed by game key, which it takes ownership of. The maps are
+// read-only afterwards, so lookups are safe from any goroutine.
+func NewMetadataManager(games map[string]content.GameMetadata) *MetadataManager {
+	m := &MetadataManager{games: games, ids: map[string]string{}}
 	for key, md := range m.games {
 		for _, r := range md.Releases {
 			if id := ownID(r); id != "" && id != key {

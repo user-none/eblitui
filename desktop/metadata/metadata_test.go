@@ -10,35 +10,11 @@ import (
 	"github.com/user-none/eblitui/desktop/storage"
 )
 
-// fakeProvider is a content.MetadataSource over a fixed set of entries.
-type fakeProvider struct {
-	games map[string]content.GameMetadata
-	calls int
-}
-
-func (p *fakeProvider) GameMetadata(serial string) (content.GameMetadata, bool) {
-	g, ok := p.games[serial]
-	return g, ok
-}
-
-func (p *fakeProvider) AllGameMetadata() map[string]content.GameMetadata {
-	p.calls++
-	all := make(map[string]content.GameMetadata, len(p.games))
-	for k, v := range p.games {
-		all[k] = v
-	}
-	return all
-}
-
 func TestManagerGameAndTitle(t *testing.T) {
-	p := &fakeProvider{games: map[string]content.GameMetadata{
+	m := NewMetadataManager(map[string]content.GameMetadata{
 		"GS-9001": {Title: "Virtua Fighter", Releases: []content.Release{{Content: content.ContentFinal, Regions: []string{"jp"}}}},
 		"NOTITLE": {Releases: []content.Release{{Content: content.ContentFinal, Regions: []string{"us"}}}},
-	}}
-	m := NewMetadataManager(p)
-	if p.calls != 1 {
-		t.Fatalf("AllGameMetadata called %d times, want 1", p.calls)
-	}
+	})
 
 	if g, ok := m.Game("GS-9001"); !ok || g.Title != "Virtua Fighter" {
 		t.Errorf("Game(GS-9001) = %+v, %v", g, ok)
@@ -68,14 +44,13 @@ func TestManagerGameAndTitle(t *testing.T) {
 }
 
 func TestManagerTitleBuildType(t *testing.T) {
-	p := &fakeProvider{games: map[string]content.GameMetadata{
+	m := NewMetadataManager(map[string]content.GameMetadata{
 		"MK-10044-00": {Title: "Comix Zone",
 			Releases: []content.Release{{Label: "Beta 2", Content: "beta", BuildDate: "1995-05-26"}}},
 		"MK-1569-00": {Title: "Comix Zone",
 			Releases: []content.Release{{Label: "Retail", Content: content.ContentFinal, Revision: "Original"}}},
 		"NOTITLE": {Releases: []content.Release{{Label: "Demo", Content: "demo"}}},
-	}}
-	m := NewMetadataManager(p)
+	})
 
 	beta := &storage.GameEntry{GameID: "MK-10044-00", Carts: []storage.GameCart{{File: "/roms/Comix Zone (USA) (Beta).zip"}}}
 	if got := m.Title(beta); got != "Comix Zone (Beta)" {
@@ -98,10 +73,10 @@ func TestManagerTitleBuildType(t *testing.T) {
 	}
 }
 
-func TestManagerWithoutProvider(t *testing.T) {
+func TestManagerWithoutMetadata(t *testing.T) {
 	m := NewMetadataManager(nil)
 	if _, ok := m.Game("GS-9001"); ok {
-		t.Error("Game found an entry without a provider")
+		t.Error("Game found an entry without metadata")
 	}
 	g := &storage.GameEntry{GameID: "abcd1234", Carts: []storage.GameCart{{File: "/roms/Sonic (USA).sms"}}}
 	if got := m.Info(g); got.Title != "Sonic" || got.Regions != nil {
@@ -143,7 +118,7 @@ func TestManagerInfoRegions(t *testing.T) {
 		{nil, nil},
 	} {
 		rel := content.Release{Content: content.ContentFinal, Distribution: content.DistributionRetail, Regions: tc.regions}
-		m := NewMetadataManager(&fakeProvider{games: map[string]content.GameMetadata{"G": {Releases: []content.Release{rel}}}})
+		m := NewMetadataManager(map[string]content.GameMetadata{"G": {Releases: []content.Release{rel}}})
 		if got := m.Info(&storage.GameEntry{GameID: "G"}).Regions; !slices.Equal(got, tc.want) {
 			t.Errorf("Info(%v).Regions = %v, want %v", tc.regions, got, tc.want)
 		}
@@ -233,12 +208,12 @@ func TestFirstReleaseDate(t *testing.T) {
 	}
 }
 
-// groupingProvider has a retail game, keyed by its slug, with its retail
+// groupingGames has a retail game, keyed by its slug, with its retail
 // ID, an own-ID beta and demo, a retail-ID beta and two reused builds (one
 // with known cartridge media, one without), and an unreleased game with
 // two own IDs
-func groupingProvider() *fakeProvider {
-	return &fakeProvider{games: map[string]content.GameMetadata{
+func groupingGames() map[string]content.GameMetadata {
+	return map[string]content.GameMetadata{
 		"comix-zone": {Title: "Comix Zone", Releases: []content.Release{
 			{Label: "Retail", Content: content.ContentFinal, Revision: "Original", ID: "MK-1569-00"},
 			{Label: "Beta 2", Content: "beta", ID: "MK-10044-00", IDUse: content.IDUseOwn},
@@ -252,11 +227,11 @@ func groupingProvider() *fakeProvider {
 			{Label: "Proto", Content: "proto", ID: "FLUX-A", IDUse: content.IDUseOwn},
 			{Label: "Proto 2", Content: "proto", ID: "FLUX-B", IDUse: content.IDUseOwn},
 		}},
-	}}
+	}
 }
 
 func TestManagerGrouping(t *testing.T) {
-	m := NewMetadataManager(groupingProvider())
+	m := NewMetadataManager(groupingGames())
 	g := m.Grouping()
 	want := map[string]string{"MK-1569-00": "comix-zone", "MK-10044-00": "comix-zone", "MK-DEMO": "comix-zone",
 		"FLUX-A": "flux", "FLUX-B": "flux"}
@@ -285,14 +260,14 @@ func TestManagerGrouping(t *testing.T) {
 		t.Error("Game(reused ID) found the title listing it")
 	}
 
-	revs := NewMetadataManager(&fakeProvider{games: map[string]content.GameMetadata{
+	revs := NewMetadataManager(map[string]content.GameMetadata{
 		"sonic-the-hedgehog-2": {Title: "Sonic The Hedgehog 2", Releases: []content.Release{
 			{Label: "Retail", Content: content.ContentFinal, Revision: "Original", ID: "S2-00", Regions: []string{"world"}},
 			{Label: "Retail", Content: content.ContentFinal, Revision: "Rev A", ID: "S2-01", Regions: []string{"world"}},
 			{Label: "Sonic Mega Collection", Content: content.ContentFinal, ID: "S2-01", Regions: []string{"world"}},
 			{Label: "Sonic Classics", Content: content.ContentFinal, Revision: "Rev B", ID: "S2-02", Regions: []string{"world"}},
 		}},
-	}}).Grouping()
+	}).Grouping()
 	key := "sonic-the-hedgehog-2"
 	if revs.Targets["S2-00"] != key || revs.Targets["S2-01"] != key || revs.Targets["S2-02"] != key || len(revs.Targets) != 3 {
 		t.Errorf("product targets = %v", revs.Targets)
@@ -305,10 +280,10 @@ func TestManagerGrouping(t *testing.T) {
 	}
 	// A build carrying a retail ID the title lists only for it still
 	// groups into the title
-	only := NewMetadataManager(&fakeProvider{games: map[string]content.GameMetadata{
+	only := NewMetadataManager(map[string]content.GameMetadata{
 		"game": {Title: "Game", Releases: []content.Release{
 			{Label: "Beta", Content: "beta", ID: "G-1", IDUse: content.IDUseRetail}}},
-	}}).Grouping()
+	}).Grouping()
 	if only.Targets["G-1"] != "game" {
 		t.Errorf("retail-ID build target = %q, want game", only.Targets["G-1"])
 	}
@@ -321,7 +296,7 @@ func TestManagerGrouping(t *testing.T) {
 // CRC-32 like reused IDs, that a disc is placed by its whole-disc CRC-32,
 // and that a placeholder ID another game owns still groups into the owner.
 func TestManagerGroupingCRCTargets(t *testing.T) {
-	m := NewMetadataManager(&fakeProvider{games: map[string]content.GameMetadata{
+	m := NewMetadataManager(map[string]content.GameMetadata{
 		"virtua-fighter": {Title: "Virtua Fighter", Releases: []content.Release{
 			{Label: "Retail", Content: content.ContentFinal, ID: "GS-9001",
 				Media: []content.Media{{Total: &content.DiscTotal{CRC32: "11111111"}}}},
@@ -344,7 +319,7 @@ func TestManagerGroupingCRCTargets(t *testing.T) {
 			{Label: "Soviet", Content: "demo", ID: "NO-CRC", IDUse: content.IDUsePlaceholder,
 				Media: []content.Media{{Total: &content.DiscTotal{}}}},
 		}},
-	}})
+	})
 	g := m.Grouping()
 	want := map[string]map[string]string{
 		"GS-9001":     {"4fbb0112": "virtua-fighter-2"},
@@ -366,7 +341,7 @@ func TestManagerGroupingCRCTargets(t *testing.T) {
 // (lower case) gets its release's build type, distribution, regions and
 // place among the title's IDs and its position among the title's media.
 func TestManagerGroupingCartOrders(t *testing.T) {
-	g := NewMetadataManager(&fakeProvider{games: map[string]content.GameMetadata{
+	g := NewMetadataManager(map[string]content.GameMetadata{
 		"sonic-the-hedgehog-2": {Title: "Sonic The Hedgehog 2", Releases: []content.Release{
 			{Label: "Retail", Content: content.ContentFinal, Distribution: content.DistributionRetail, Revision: "Original",
 				ID: "S2-00", Regions: []string{"world"}, Media: []content.Media{{CRC32: "AAAAAAAA"}}},
@@ -379,7 +354,7 @@ func TestManagerGroupingCartOrders(t *testing.T) {
 				Media: []content.Media{{CRC32: "eeeeeeee"}}},
 			{Label: "Sega Channel", Content: content.ContentFinal, Regions: []string{"us"}},
 		}},
-	}}).Grouping()
+	}).Grouping()
 	want := map[string]storage.CartOrder{
 		"aaaaaaaa": {Distribution: "retail", Regions: []string{"world"}, Revision: 1, Position: 0},
 		"bbbbbbbb": {Distribution: "rerelease", Regions: []string{"world"}, Revision: 2, Position: 1},
@@ -396,7 +371,7 @@ func TestManagerGroupingCartOrders(t *testing.T) {
 }
 
 func TestBuildType(t *testing.T) {
-	md := groupingProvider().games["comix-zone"]
+	md := groupingGames()["comix-zone"]
 	tests := []struct {
 		name string
 		ids  []string
@@ -418,14 +393,14 @@ func TestBuildType(t *testing.T) {
 		}
 	}
 	// An unreleased game's own build type always shows
-	flux := groupingProvider().games["flux"]
+	flux := groupingGames()["flux"]
 	if got := BuildType(flux, &storage.GameEntry{GameID: "flux"}); got != "Proto" {
 		t.Errorf("unreleased BuildType = %q, want Proto", got)
 	}
 }
 
 func TestManagerTitleGroupedBuilds(t *testing.T) {
-	m := NewMetadataManager(groupingProvider())
+	m := NewMetadataManager(groupingGames())
 	betaOnly := &storage.GameEntry{GameID: "comix-zone", Carts: []storage.GameCart{{File: "/r/b.md", ID: "MK-10044-00"}}}
 	if got := m.Title(betaOnly); got != "Comix Zone (Beta)" {
 		t.Errorf("Title(only the grouped beta) = %q, want Comix Zone (Beta)", got)
@@ -451,16 +426,13 @@ func TestReleaseFieldsDecode(t *testing.T) {
 	}
 	want := []content.Release{
 		{Label: "Satakore", Content: content.ContentFinal, Distribution: content.DistributionRerelease,
-			Revision: "1.002", Regions: []string{"jp"}, Barcodes: []string{"4 974365 091460"}},
+			Revision: "1.002", Regions: []string{"jp"}},
 		{Label: "Taikenban", Content: "demo", Distribution: content.DistributionNotForSale, Revision: "1.000",
 			ID: "610-6000", IDUse: content.IDUseOwn, Regions: []string{"jp"}, BuildDate: "1995-11-02",
-			ReleaseDates: []content.RegionDate{{Region: "jp", Date: "1995-11"}}, Barcodes: []string{"4 535506 000026"}},
+			ReleaseDates: []content.RegionDate{{Region: "jp", Date: "1995-11"}}},
 	}
 	if !reflect.DeepEqual(md.Releases, want) {
 		t.Errorf("releases = %+v, want %+v", md.Releases, want)
-	}
-	if !slices.Equal(md.UnassignedBarcodes, []string{"4 974365 090791"}) {
-		t.Errorf("unassigned barcodes = %v", md.UnassignedBarcodes)
 	}
 }
 
@@ -482,11 +454,9 @@ func TestReleaseRegionalFieldsDecode(t *testing.T) {
 		Regions: []string{"jp"},
 		Titles: []content.ReleaseTitle{{Region: "jp", Language: "ja-Latn", Title: "Kisuishou Densetsu Astal"},
 			{Region: "jp", Language: "ja", Title: "JT"}},
-		ProductNumbers: []content.ProductNumber{{Region: "jp", Number: "GS-9019"}},
-		Publishers:     []content.RegionName{{Region: "jp", Name: "Sega Enterprises"}},
-		Languages:      []string{"ja"},
+		Publishers: []content.RegionName{{Region: "jp", Name: "Sega Enterprises"}},
 		BoxText: []content.BoxText{{Region: "jp", Language: "ja", Text: "J"},
-			{Region: "jp", Language: "en", TranslatedFrom: "ja", Text: "E"}}}
+			{Region: "jp", Language: "en", Text: "E"}}}
 	if len(md.Releases) != 1 || !reflect.DeepEqual(md.Releases[0], want) {
 		t.Errorf("releases = %+v, want %+v", md.Releases, want)
 	}
@@ -636,8 +606,7 @@ func TestMediaFieldsDecode(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := md.Releases[0].Media
-	wantBuildName := content.PreservationName{Project: "No-Intro", Filename: "Sonic The Hedgehog 3 (USA) (Beta)"}
-	if len(b) != 1 || b[0].Size != 2097152 || b[0].SHA256 != "dd" || b[0].Variant != "Alt" || !slices.Equal(b[0].PreservationNames, []content.PreservationName{wantBuildName}) {
+	if len(b) != 1 || b[0] != (content.Media{CRC32: "aaaaaaaa", Variant: "Alt"}) {
 		t.Errorf("build media = %+v", b)
 	}
 	r := md.Releases[1].Media
@@ -645,35 +614,14 @@ func TestMediaFieldsDecode(t *testing.T) {
 		t.Fatalf("release media = %+v", r)
 	}
 	d := r[0]
-	if md.Releases[1].DiscCount != 2 || md.Releases[0].DiscCount != 0 || b[0].DiscNumber != 0 {
-		t.Errorf("disc count = %d, %d, build disc number = %d", md.Releases[1].DiscCount, md.Releases[0].DiscCount, b[0].DiscNumber)
+	if md.Releases[1].DiscCount != 2 || md.Releases[0].DiscCount != 0 {
+		t.Errorf("disc count = %d, %d", md.Releases[1].DiscCount, md.Releases[0].DiscCount)
 	}
-	if d.DiscNumber != 2 || d.VolumeLabel != "SAMPLER" {
+	if d.DiscNumber != 2 || d.CRC32 != "" || d.Variant != "" {
 		t.Errorf("release media = %+v", d)
 	}
-	wantName := content.PreservationName{Project: "Redump", Filename: "Bootleg Sampler (USA)", Name: "Bootleg Sampler"}
-	if !slices.Equal(d.PreservationNames, []content.PreservationName{wantName}) {
-		t.Errorf("preservation names = %+v", d.PreservationNames)
-	}
-	if d.PVD == nil || d.PVD.Creation != "1995-10-26 13:25:54.00 +05:00" {
-		t.Errorf("pvd = %+v", d.PVD)
-	}
-	wantTrack := content.Track{Number: 1, Type: "Data/Mode 1",
-		Pregap: "00:00:00", Length: "31:01:27", Sectors: 139602, Size: 328343904,
-		CRC32: "8491571e", MD5: "ee", SHA1: "ff"}
-	if !slices.Equal(d.Tracks, []content.Track{wantTrack}) {
-		t.Errorf("tracks = %+v", d.Tracks)
-	}
-	wantTotal := content.DiscTotal{Length: "40:31:23", Sectors: 182348, Size: 428882496, CRC32: "a29b39c0"}
-	if d.Total == nil || *d.Total != wantTotal {
+	if d.Total == nil || *d.Total != (content.DiscTotal{CRC32: "a29b39c0"}) {
 		t.Errorf("total = %+v", d.Total)
-	}
-	wantRings := []content.DiscRing{
-		{Number: 1, MasteringCode: "*10S*", MasteringSID: "IFPI L433", Toolstamp: "A2, A3", MouldSID: "IFPI 7457"},
-		{Number: 1, AdditionalMouldText: "5K27QC5"},
-	}
-	if !slices.Equal(d.Rings, wantRings) {
-		t.Errorf("rings = %+v", d.Rings)
 	}
 }
 

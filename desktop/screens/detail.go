@@ -5,6 +5,7 @@ package screens
 
 import (
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -16,7 +17,6 @@ import (
 	"github.com/user-none/eblitui/desktop/achievements"
 	"github.com/user-none/eblitui/desktop/artwork"
 	"github.com/user-none/eblitui/desktop/cheats"
-	"github.com/user-none/eblitui/desktop/content"
 	"github.com/user-none/eblitui/desktop/screens/detail"
 	"github.com/user-none/eblitui/desktop/storage"
 	"github.com/user-none/eblitui/desktop/style"
@@ -64,11 +64,11 @@ const (
 // NewDetailScreen creates a new detail screen. cheatSystem is the core's
 // cheat system, or 0 when the core has no cheat support; the Cheats page
 // is listed only when it is set. cheatSpaces are the address spaces the
-// core's cheats can use. cheatProvider supplies the database cheats, nil
+// core's cheats can use. cheatFiles holds the database cheat files, nil
 // when the core has none. cheatBigEndian is the byte order of the core's
 // memory, which cheats are converted to. coreOptions are the core's
 // options, of which the Settings page lists the per game ones.
-func NewDetailScreen(callback ScreenCallback, library *storage.Library, config *storage.Config, achievementManager *achievements.Manager, defaultConsoleID int, productKeys bool, cheatSystem cheats.System, cheatSpaces cheats.Spaces, cheatProvider content.CheatsSource, cheatBigEndian bool, coreOptions []coreif.CoreOption) *DetailScreen {
+func NewDetailScreen(callback ScreenCallback, library *storage.Library, config *storage.Config, achievementManager *achievements.Manager, defaultConsoleID int, productKeys bool, cheatSystem cheats.System, cheatSpaces cheats.Spaces, cheatFiles fs.FS, cheatBigEndian bool, coreOptions []coreif.CoreOption) *DetailScreen {
 	s := &DetailScreen{
 		callback: callback,
 		library:  library,
@@ -86,7 +86,7 @@ func NewDetailScreen(callback ScreenCallback, library *storage.Library, config *
 	}
 	// Cheats is listed only when the core supports cheats
 	if cheatSystem != 0 {
-		s.cheatsPage = detail.NewCheatsSection(callback, cheatProvider, cheatSystem, cheatBigEndian, cheatSpaces, s.contentWidth)
+		s.cheatsPage = detail.NewCheatsSection(callback, cheatFiles, cheatSystem, cheatBigEndian, cheatSpaces, s.contentWidth)
 		s.pages.sections = append(s.pages.sections, sectionDescriptor{label: "Cheats", focusKey: cheatsPageKey, build: s.cheatsPage.Build, setupNav: s.setupCheatsNav})
 	}
 	s.settingsPage = detail.NewSettingsSection(callback, coreOptions, s.contentWidth)

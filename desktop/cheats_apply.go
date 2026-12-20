@@ -184,7 +184,7 @@ func (gm *GameplayManager) loadCheats(l *gameLaunch, emu coreif.Emulator) *Cheat
 	if gm.gameMetadata != nil {
 		md, _ = gm.gameMetadata(t.Key)
 	}
-	set := gamecheats.Load(t, md, gm.cheatsSource, settings, gm.cheatSystem, gm.systemInfo.BigEndianMemory, gm.cheatSpaces)
+	set := gamecheats.Load(t, md, gm.cheatFiles, settings, gm.cheatSystem, gm.systemInfo.BigEndianMemory, gm.cheatSpaces)
 	enabled := set.Enabled(settings)
 	if len(enabled) == 0 {
 		return nil

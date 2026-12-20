@@ -47,9 +47,9 @@ around the core:
 | `CheatFormat` | The `cheats` system whose code formats the emulator's cheats use (e.g. `"saturn"`, `"mega drive"`); empty turns cheats off |
 | `Update` | Where releases are published, the running version, and the update signing public keys (`algorithm:base64`); nil or no keys turns update checks off |
 | `Artwork` | The artwork site's HTTPS base URL and the public keys (`algorithm:base64`) trusted to sign its index; nil turns artwork downloads off |
-| `Metadata` | Source of game metadata (`content.MetadataSource`); nil shows file names only |
-| `Cheats` | Source of database cheats (`content.CheatsSource`); nil offers custom cheats only |
-| `Rumble` | Source of .erumble rumble files (`content.RumbleSource`); nil turns rumble off |
+| `Metadata` | `fs.FS` of game metadata, one `<game key>.json` per title (`content.GameMetadata`), read once at startup; nil shows file names only |
+| `Cheats` | `fs.FS` of database cheats, one `<game key>.json` per game (`content.GameCheats`); nil offers custom cheats only |
+| `Rumble` | `fs.FS` of .erumble rumble files, one `<game key>.erumble` per game; nil turns rumble off |
 
 
 ## Application States

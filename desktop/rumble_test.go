@@ -1,7 +1,9 @@
 package desktop
 
 import (
+	"io/fs"
 	"testing"
+	"testing/fstest"
 
 	"github.com/user-none/eblitui/coreif"
 	"github.com/user-none/eblitui/desktop/content"
@@ -9,13 +11,10 @@ import (
 	"github.com/user-none/eblitui/desktop/storage"
 )
 
-// mapRumbleSource is a content.RumbleSource over a map of file names to
-// contents
-type mapRumbleSource map[string]string
-
-func (m mapRumbleSource) GameRumble(name string) ([]byte, bool) {
-	s, ok := m[name]
-	return []byte(s), ok
+// rumbleFile returns a file system holding src as the rumble file of the
+// game key
+func rumbleFile(key, src string) fstest.MapFS {
+	return fstest.MapFS{key + ".erumble": {Data: []byte(src)}}
 }
 
 // rumbleMemory is a coreif.Memory with one region and no contents
@@ -107,25 +106,25 @@ func TestLoadRumbleRuleset(t *testing.T) {
 	}
 	tests := []struct {
 		name   string
-		source content.RumbleSource
+		files  fs.FS
 		target rumbleTarget
 		want   bool
 	}{
-		{"variant inside the regions", mapRumbleSource{"mega-man-x4": variantRumble}, cart("mega-man-x4", "T-1219H", "0000000a"), true},
-		{"other variant binds its own address", mapRumbleSource{"mega-man-x4": variantRumble}, cart("mega-man-x4", "T-1210G", ""), false},
-		{"no matching variant", mapRumbleSource{"mega-man-x4": variantRumble}, cart("mega-man-x4", "T-9999G", ""), false},
-		{"translation not in metadata", mapRumbleSource{"mega-man-x4": variantRumble}, cart("mega-man-x4", "T-1219H", "0000ffff"), true},
-		{"pre-production build", mapRumbleSource{"mega-man-x4": variantRumble}, cart("mega-man-x4", "T-1219H", "0000000b"), false},
-		{"looked up by game key", mapRumbleSource{"T-1219H": variantRumble}, cart("mega-man-x4", "T-1219H", "0000000a"), false},
-		{"file with no variants", mapRumbleSource{"mega-man-x4": "watch health byte 0x06000010\non health decreased: pulse 1.0 100ms\n"}, cart("mega-man-x4", "", ""), true},
-		{"malformed file", mapRumbleSource{"mega-man-x4": "watch health"}, cart("mega-man-x4", "T-1219H", ""), false},
-		{"no source", nil, cart("mega-man-x4", "T-1219H", ""), false},
+		{"variant inside the regions", rumbleFile("mega-man-x4", variantRumble), cart("mega-man-x4", "T-1219H", "0000000a"), true},
+		{"other variant binds its own address", rumbleFile("mega-man-x4", variantRumble), cart("mega-man-x4", "T-1210G", ""), false},
+		{"no matching variant", rumbleFile("mega-man-x4", variantRumble), cart("mega-man-x4", "T-9999G", ""), false},
+		{"translation not in metadata", rumbleFile("mega-man-x4", variantRumble), cart("mega-man-x4", "T-1219H", "0000ffff"), true},
+		{"pre-production build", rumbleFile("mega-man-x4", variantRumble), cart("mega-man-x4", "T-1219H", "0000000b"), false},
+		{"looked up by game key", rumbleFile("T-1219H", variantRumble), cart("mega-man-x4", "T-1219H", "0000000a"), false},
+		{"file with no variants", rumbleFile("mega-man-x4", "watch health byte 0x06000010\non health decreased: pulse 1.0 100ms\n"), cart("mega-man-x4", "", ""), true},
+		{"malformed file", rumbleFile("mega-man-x4", "watch health"), cart("mega-man-x4", "T-1219H", ""), false},
+		{"no rumble files", nil, cart("mega-man-x4", "T-1219H", ""), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			gm := &GameplayManager{
 				systemInfo:   coreif.SystemInfo{BigEndianMemory: true, Players: 1},
-				rumbleSource: tt.source,
+				rumbleFiles:  tt.files,
 				gameMetadata: func(key string) (content.GameMetadata, bool) { return md, key == "mega-man-x4" },
 			}
 			if got := gm.loadRumbleRuleset(tt.target, rumbleMemory{}) != nil; got != tt.want {
