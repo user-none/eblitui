@@ -492,7 +492,7 @@ func (s *InputSection) NavZones() []string {
 	case inputViewKeyboard:
 		return []string{"input-kb-bindings", "input-kb-actions"}
 	case inputViewProfile:
-		return []string{"input-profile-rumble", "input-pad-bindings", "input-profile-actions"}
+		return s.profileNavZones()
 	case inputViewNewProfile:
 		return []string{"input-models", "input-newp-actions"}
 	}

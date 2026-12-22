@@ -3,33 +3,43 @@
 
 package desktop
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/user-none/eblitui/coreif"
+)
 
 const maxPlayers = 2
 
-// SharedInput holds controller state as button bitmasks written by the
-// Ebiten thread and read by the emulation goroutine.
+// SharedInput holds controller state, button bitmasks and analog state,
+// written by the Ebiten thread and read by the emulation goroutine. Both
+// are set and read under one lock, so a frame never pairs the buttons of
+// one poll with the analog state of the next.
 type SharedInput struct {
 	mu      sync.Mutex
 	buttons [maxPlayers]uint32
+	analog  [maxPlayers]coreif.AnalogState
 }
 
-// Set updates button bitmask for a player from the Ebiten thread.
-func (si *SharedInput) Set(player int, buttons uint32) {
+// Set updates a player's button bitmask and analog state from the Ebiten
+// thread.
+func (si *SharedInput) Set(player int, buttons uint32, analog coreif.AnalogState) {
 	if player < 0 || player >= maxPlayers {
 		return
 	}
 	si.mu.Lock()
 	si.buttons[player] = buttons
+	si.analog[player] = analog
 	si.mu.Unlock()
 }
 
-// Read returns the current button bitmasks for all players.
-func (si *SharedInput) Read() [maxPlayers]uint32 {
+// Read returns the current button bitmasks and analog states for all
+// players.
+func (si *SharedInput) Read() ([maxPlayers]uint32, [maxPlayers]coreif.AnalogState) {
 	si.mu.Lock()
-	result := si.buttons
+	buttons, analog := si.buttons, si.analog
 	si.mu.Unlock()
-	return result
+	return buttons, analog
 }
 
 // SharedFramebuffer holds pixel data written by the emulation goroutine

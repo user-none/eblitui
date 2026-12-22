@@ -58,7 +58,41 @@ type ControllerProfile struct {
 	Controller  string            `json:"controller"`
 	Name        string            `json:"name"`
 	RumbleScale float64           `json:"rumbleScale"`        // intensity multiplier 0.0-3.0 in 0.05 steps, 0=off
+	Sticks      string            `json:"sticks"`             // what the sticks are used for: SticksDpad, SticksLeft or SticksLeftRight
 	Bindings    map[string]string `json:"bindings,omitempty"` // button name -> pad button name override
+}
+
+// Profile Sticks values. SticksDpad, the default, uses the left stick as
+// the d-pad. SticksLeft sends the left stick as analog, and
+// SticksLeftRight sends both sticks as analog, to a core that accepts
+// analog input.
+const (
+	SticksDpad      = "dpad"
+	SticksLeft      = "left"
+	SticksLeftRight = "left_right"
+)
+
+// ValidSticks reports whether s is a Sticks value a profile may hold. An
+// empty value is accepted and acts as SticksDpad.
+func ValidSticks(s string) bool {
+	switch s {
+	case "", SticksDpad, SticksLeft, SticksLeftRight:
+		return true
+	}
+	return false
+}
+
+// LeftStickAnalog reports whether the profile sends the left stick as
+// analog. Any value other than SticksLeft or SticksLeftRight acts as
+// SticksDpad.
+func (p *ControllerProfile) LeftStickAnalog() bool {
+	return p.Sticks == SticksLeft || p.Sticks == SticksLeftRight
+}
+
+// RightStickAnalog reports whether the profile sends the right stick as
+// analog.
+func (p *ControllerProfile) RightStickAnalog() bool {
+	return p.Sticks == SticksLeftRight
 }
 
 // PlayerConfig holds the controller assignment for one player slot.
@@ -70,12 +104,13 @@ type PlayerConfig struct {
 // DefaultRumbleScale is the rumble intensity assigned to new profiles.
 const DefaultRumbleScale = 1.0
 
-// UnmarshalJSON decodes a profile with RumbleScale pre-set to the
-// default, so a profile saved without the key loads at the default
-// intensity instead of 0 (off). An explicit 0 in the file is preserved.
+// UnmarshalJSON decodes a profile with RumbleScale and Sticks pre-set to
+// their defaults, so a profile saved without the keys loads at the
+// default intensity instead of 0 (off) and with the left stick as the
+// d-pad. An explicit 0 rumble scale in the file is preserved.
 func (p *ControllerProfile) UnmarshalJSON(data []byte) error {
 	type profileAlias ControllerProfile
-	a := profileAlias{RumbleScale: DefaultRumbleScale}
+	a := profileAlias{RumbleScale: DefaultRumbleScale, Sticks: SticksDpad}
 	if err := json.Unmarshal(data, &a); err != nil {
 		return err
 	}

@@ -745,6 +745,21 @@ func TestValidateInputConfig(t *testing.T) {
 			t.Errorf("expected 2 errors, got %d: %v", len(errs), errs)
 		}
 	})
+
+	t.Run("profile sticks unknown value detected", func(t *testing.T) {
+		config := newTestConfigData()
+		config.Input.Profiles = []ControllerProfile{
+			{ID: "p1", SDLID: "sdl1", Controller: "Pad", Name: "one", Sticks: SticksDpad},
+			{ID: "p2", SDLID: "sdl1", Controller: "Pad", Name: "two", Sticks: SticksLeft},
+			{ID: "p3", SDLID: "sdl1", Controller: "Pad", Name: "three", Sticks: SticksLeftRight},
+			{ID: "p4", SDLID: "sdl1", Controller: "Pad", Name: "four", Sticks: ""},
+			{ID: "p5", SDLID: "sdl1", Controller: "Pad", Name: "five", Sticks: "right"},
+		}
+		errs := validateInputConfig(config, validKey, validPad)
+		if len(errs) != 1 {
+			t.Errorf("expected 1 error, got %d: %v", len(errs), errs)
+		}
+	})
 }
 
 func TestCorrectInputConfig(t *testing.T) {
@@ -845,9 +860,83 @@ func TestCorrectInputConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("resets unknown sticks to dpad", func(t *testing.T) {
+		config := newTestConfigData()
+		config.Input.Profiles = []ControllerProfile{
+			{ID: "p1", SDLID: "sdl1", Controller: "Pad", Name: "one", Sticks: "right"},
+			{ID: "p2", SDLID: "sdl1", Controller: "Pad", Name: "two", Sticks: SticksLeft},
+			{ID: "p3", SDLID: "sdl1", Controller: "Pad", Name: "three", Sticks: SticksLeftRight},
+		}
+
+		correctInputConfig(config, validKey, validPad)
+
+		want := []string{SticksDpad, SticksLeft, SticksLeftRight}
+		for i, w := range want {
+			if got := config.Input.Profiles[i].Sticks; got != w {
+				t.Errorf("profile %d sticks = %q, want %q", i, got, w)
+			}
+		}
+	})
+
 	t.Run("nil maps are safe", func(t *testing.T) {
 		config := newTestConfigData()
 		correctInputConfig(config, validKey, validPad) // Should not panic
+	})
+}
+
+func TestProfileSticks(t *testing.T) {
+	t.Run("absent key loads as dpad", func(t *testing.T) {
+		jsonBytes := []byte(`{"input": {"profiles": [
+			{"id": "p1", "sdlId": "sdl1", "controller": "Pad", "name": "one"}
+		]}}`)
+		config := &ConfigData{}
+		if err := json.Unmarshal(jsonBytes, config); err != nil {
+			t.Fatal(err)
+		}
+		if got := config.Input.Profiles[0].Sticks; got != SticksDpad {
+			t.Errorf("absent sticks should load as %q, got %q", SticksDpad, got)
+		}
+	})
+
+	t.Run("round trip", func(t *testing.T) {
+		for _, s := range []string{SticksDpad, SticksLeft, SticksLeftRight} {
+			in := ConfigData{Input: InputConfig{Profiles: []ControllerProfile{
+				{ID: "p1", SDLID: "sdl1", Controller: "Pad", Name: "one", Sticks: s},
+			}}}
+			data, err := json.Marshal(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out ConfigData
+			if err := json.Unmarshal(data, &out); err != nil {
+				t.Fatal(err)
+			}
+			if got := out.Input.Profiles[0].Sticks; got != s {
+				t.Errorf("round trip of %q gave %q", s, got)
+			}
+		}
+	})
+
+	t.Run("accessors", func(t *testing.T) {
+		cases := []struct {
+			sticks      string
+			left, right bool
+		}{
+			{SticksDpad, false, false},
+			{SticksLeft, true, false},
+			{SticksLeftRight, true, true},
+			{"", false, false},
+			{"right", false, false},
+		}
+		for _, c := range cases {
+			p := ControllerProfile{Sticks: c.sticks}
+			if got := p.LeftStickAnalog(); got != c.left {
+				t.Errorf("%q: LeftStickAnalog = %v, want %v", c.sticks, got, c.left)
+			}
+			if got := p.RightStickAnalog(); got != c.right {
+				t.Errorf("%q: RightStickAnalog = %v, want %v", c.sticks, got, c.right)
+			}
+		}
 	})
 }
 

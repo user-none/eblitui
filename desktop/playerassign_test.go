@@ -254,6 +254,9 @@ func TestAutoCreateFirstProfile(t *testing.T) {
 		if p.ID == "" {
 			t.Error("profile ID should be generated")
 		}
+		if p.Sticks != storage.SticksDpad {
+			t.Errorf("Sticks = %q, want %q", p.Sticks, storage.SticksDpad)
+		}
 		if len(input.Players) == 0 || input.Players[0].Profile != p.ID {
 			t.Error("player 1 should be assigned the new profile")
 		}

@@ -6,6 +6,7 @@ package settings
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/ebitenui/ebitenui/widget"
@@ -37,6 +38,9 @@ func (s *InputSection) buildProfileView(focus types.FocusManager, section *widge
 		))
 	}
 	section.AddChild(s.buildProfileRumbleRow(focus, prof))
+	if s.systemInfo.Analog.Sticks > 0 {
+		section.AddChild(s.buildProfileSticksRow(focus, prof))
+	}
 
 	matching := len(matchingPadIDs(prof))
 	hasPad := matching > 0
@@ -71,9 +75,89 @@ func (s *InputSection) buildProfileView(focus types.FocusManager, section *widge
 
 	bindingKeys := s.bindingFocusKeys("input-pad-")
 	focus.RegisterNavZone("input-profile-rumble", types.NavZoneGrid, []string{"input-profile-rumble-dec", "input-profile-rumble-inc"}, 2)
+	if s.systemInfo.Analog.Sticks > 0 {
+		focus.RegisterNavZone("input-profile-sticks", types.NavZoneVertical, []string{"input-profile-sticks"}, 0)
+	}
 	focus.RegisterNavZone("input-pad-bindings", types.NavZoneVertical, bindingKeys, 0)
 	focus.RegisterNavZone("input-profile-actions", types.NavZoneHorizontal, []string{"input-reset-pad", "input-profile-done"}, 0)
-	types.ChainZones(focus, []string{"input-profile-rumble", "input-pad-bindings", "input-profile-actions"})
+	types.ChainZones(focus, s.profileNavZones())
+}
+
+// profileNavZones returns the profile editor's content zones in screen
+// order. The Sticks row is shown only for a core with analog sticks.
+func (s *InputSection) profileNavZones() []string {
+	zones := []string{"input-profile-rumble"}
+	if s.systemInfo.Analog.Sticks > 0 {
+		zones = append(zones, "input-profile-sticks")
+	}
+	return append(zones, "input-pad-bindings", "input-profile-actions")
+}
+
+// profileSticksOptions returns the Sticks values offered for a core that
+// declares the given number of analog sticks. Left + Right analog is
+// offered only for a core with 2 sticks.
+func profileSticksOptions(sticks int) []string {
+	if sticks >= 2 {
+		return []string{storage.SticksDpad, storage.SticksLeft, storage.SticksLeftRight}
+	}
+	return []string{storage.SticksDpad, storage.SticksLeft}
+}
+
+// profileSticksShown returns the Sticks value the row shows for a stored
+// value, read the same way input routing reads it: an empty or unknown
+// value is Left stick as D-pad, and Left + Right analog with a core of
+// fewer than 2 sticks is Left analog.
+func profileSticksShown(stored string, sticks int) string {
+	switch stored {
+	case storage.SticksLeftRight:
+		if sticks >= 2 {
+			return storage.SticksLeftRight
+		}
+		return storage.SticksLeft
+	case storage.SticksLeft:
+		return storage.SticksLeft
+	}
+	return storage.SticksDpad
+}
+
+// sticksLabel returns the display name of a Sticks value.
+func sticksLabel(v string) string {
+	switch v {
+	case storage.SticksLeft:
+		return "Left analog"
+	case storage.SticksLeftRight:
+		return "Left + Right analog"
+	}
+	return "Left stick as D-pad"
+}
+
+// buildProfileSticksRow creates the profile Sticks row: what the
+// controller's sticks are used for, cycling through the values the core
+// supports and saved on each press.
+func (s *InputSection) buildProfileSticksRow(focus types.FocusManager, prof *storage.ControllerProfile) *widget.Container {
+	row := widgets.SettingsRow(2)
+
+	row.AddChild(widget.NewText(
+		widget.TextOpts.Text("Sticks", style.FontFace(), style.Text),
+		widget.TextOpts.Position(widget.TextPositionStart, widget.TextPositionCenter),
+	))
+
+	sticks := s.systemInfo.Analog.Sticks
+	options := profileSticksOptions(sticks)
+	current := profileSticksShown(prof.Sticks, sticks)
+	minWidth := 0
+	for _, o := range options {
+		minWidth = max(minWidth, widgets.ButtonWidth(sticksLabel(o)))
+	}
+	cycleBtn := widgets.CycleButton(sticksLabel(current), slices.Index(options, current), len(options), minWidth, func(next int) {
+		s.config.SetProfileSticks(s.profileID, options[next])
+		focus.SetPendingFocus("input-profile-sticks")
+		s.callback.RequestRebuild()
+	})
+	focus.RegisterFocusButton("input-profile-sticks", cycleBtn)
+	row.AddChild(cycleBtn)
+
+	return row
 }
 
 const (

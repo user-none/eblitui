@@ -3,37 +3,45 @@ package desktop
 import (
 	"testing"
 	"time"
+
+	"github.com/user-none/eblitui/coreif"
 )
 
 func TestSharedInput_SetAndRead(t *testing.T) {
 	si := &SharedInput{}
+	a0 := coreif.AnalogState{StickDpad: 1 << coreif.ButtonUp}
+	a0.Sticks[0] = coreif.AnalogStick{X: 0.5, Y: -0.5, Present: true}
+	a0.Triggers[0] = 0.25
 
-	// Set player 0 buttons
-	si.Set(0, 0b1010_0101)
+	// Set player 0
+	si.Set(0, 0b1010_0101, a0)
 
-	buttons := si.Read()
+	buttons, analog := si.Read()
 	if buttons[0] != 0b1010_0101 {
 		t.Fatalf("player 0 mismatch: expected 0x%X, got 0x%X", uint32(0b1010_0101), buttons[0])
 	}
-	if buttons[1] != 0 {
-		t.Fatalf("player 1 should be 0, got 0x%X", buttons[1])
+	if analog[0] != a0 {
+		t.Fatalf("player 0 analog mismatch: expected %+v, got %+v", a0, analog[0])
+	}
+	if buttons[1] != 0 || analog[1] != (coreif.AnalogState{}) {
+		t.Fatalf("player 1 should be zero, got 0x%X %+v", buttons[1], analog[1])
 	}
 
-	// Set player 1 buttons
-	si.Set(1, 0xFF)
-	buttons = si.Read()
-	if buttons[0] != 0b1010_0101 {
-		t.Fatalf("player 0 changed unexpectedly: 0x%X", buttons[0])
+	// Set player 1
+	si.Set(1, 0xFF, coreif.AnalogState{})
+	buttons, analog = si.Read()
+	if buttons[0] != 0b1010_0101 || analog[0] != a0 {
+		t.Fatalf("player 0 changed unexpectedly: 0x%X %+v", buttons[0], analog[0])
 	}
 	if buttons[1] != 0xFF {
 		t.Fatalf("player 1 mismatch: expected 0xFF, got 0x%X", buttons[1])
 	}
 
 	// Out-of-range player should be ignored
-	si.Set(-1, 0xDEAD)
-	si.Set(maxPlayers, 0xDEAD)
-	buttons = si.Read()
-	if buttons[0] != 0b1010_0101 || buttons[1] != 0xFF {
+	si.Set(-1, 0xDEAD, a0)
+	si.Set(maxPlayers, 0xDEAD, a0)
+	buttons, analog = si.Read()
+	if buttons[0] != 0b1010_0101 || buttons[1] != 0xFF || analog[1] != (coreif.AnalogState{}) {
 		t.Fatal("out-of-range Set should not change state")
 	}
 }

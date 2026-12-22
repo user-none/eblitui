@@ -160,6 +160,7 @@ func AutoCreateFirstProfile(input *storage.InputConfig, pads []PadInfo) bool {
 		Controller:  pad.Name,
 		Name:        "default",
 		RumbleScale: storage.DefaultRumbleScale,
+		Sticks:      storage.SticksDpad,
 	})
 	if len(input.Players) == 0 {
 		input.Players = append(input.Players, storage.PlayerConfig{})

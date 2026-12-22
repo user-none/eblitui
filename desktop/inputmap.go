@@ -310,10 +310,11 @@ func ResolvePadDisplay(buttonName string, defaultPad string, overrides map[strin
 	return ""
 }
 
-// PollButtons reads P1 input from keyboard and gamepad (including D-pad
-// and analog stick). All buttons including D-pad are in the mapping.
+// PollButtons reads P1 input from keyboard and gamepad (including D-pad).
+// All buttons including D-pad are in the mapping. With mirrorStick the
+// left stick also presses the buttons the D-pad directions are bound to.
 // Returns a button bitmask.
-func PollButtons(mapping InputMapping, gamepadID ebiten.GamepadID, hasGamepad bool) uint32 {
+func PollButtons(mapping InputMapping, gamepadID ebiten.GamepadID, hasGamepad bool, mirrorStick bool) uint32 {
 	var buttons uint32
 
 	// All keyboard-mapped buttons (including D-pad)
@@ -334,17 +335,18 @@ func PollButtons(mapping InputMapping, gamepadID ebiten.GamepadID, hasGamepad bo
 		}
 	}
 
-	// Analog stick follows d-pad mappings so remapped d-pad buttons
-	// are also triggered by the stick.
-	pollAnalogStick(&buttons, mapping, gamepadID)
+	if mirrorStick {
+		buttons |= pollStickDpad(mapping, gamepadID)
+	}
 
 	return buttons
 }
 
-// PollGamepadButtons reads P2 input from gamepad only (D-pad + analog stick
-// + mapped buttons). No keyboard since that belongs to P1.
-// All D-pad buttons are expected in the mapping.
-func PollGamepadButtons(mapping InputMapping, gamepadID ebiten.GamepadID) uint32 {
+// PollGamepadButtons reads P2 input from gamepad only (D-pad + mapped
+// buttons). No keyboard since that belongs to P1. All D-pad buttons are
+// expected in the mapping. With mirrorStick the left stick also presses
+// the buttons the D-pad directions are bound to.
+func PollGamepadButtons(mapping InputMapping, gamepadID ebiten.GamepadID, mirrorStick bool) uint32 {
 	var buttons uint32
 
 	// All gamepad-mapped buttons (including D-pad)
@@ -354,38 +356,92 @@ func PollGamepadButtons(mapping InputMapping, gamepadID ebiten.GamepadID) uint32
 		}
 	}
 
-	// Analog stick follows d-pad mappings so remapped d-pad buttons
-	// are also triggered by the stick.
-	pollAnalogStick(&buttons, mapping, gamepadID)
+	if mirrorStick {
+		buttons |= pollStickDpad(mapping, gamepadID)
+	}
 
 	return buttons
 }
 
-// pollAnalogStick reads the left analog stick and sets the same bit IDs
-// that the d-pad buttons are mapped to. This ensures the stick follows
-// any d-pad remapping in the controller bindings.
-func pollAnalogStick(buttons *uint32, mapping InputMapping, gamepadID ebiten.GamepadID) {
-	axisX := ebiten.StandardGamepadAxisValue(gamepadID, ebiten.StandardGamepadAxisLeftStickHorizontal)
-	axisY := ebiten.StandardGamepadAxisValue(gamepadID, ebiten.StandardGamepadAxisLeftStickVertical)
+// pollStickDpad reads the left stick and returns the buttons it presses
+// through the D-pad bindings (see stickDpadBits).
+func pollStickDpad(mapping InputMapping, gamepadID ebiten.GamepadID) uint32 {
+	x := ebiten.StandardGamepadAxisValue(gamepadID, ebiten.StandardGamepadAxisLeftStickHorizontal)
+	y := ebiten.StandardGamepadAxisValue(gamepadID, ebiten.StandardGamepadAxisLeftStickVertical)
+	return stickDpadBits(mapping, x, y)
+}
 
+// stickDpadBits returns the bit IDs the D-pad buttons are mapped to, for a
+// left stick position past the 0.25 threshold. The stick follows the D-pad
+// bindings, so a binding that corrects a controller's directions applies
+// to the stick too, and a D-pad direction bound to another button presses
+// that button.
+func stickDpadBits(mapping InputMapping, x, y float64) uint32 {
+	var bits uint32
 	for bitID, padBtn := range mapping.Gamepad {
 		switch padBtn {
 		case ebiten.StandardGamepadButtonLeftLeft:
-			if axisX < -0.25 {
-				*buttons |= 1 << uint(bitID)
+			if x < -0.25 {
+				bits |= 1 << uint(bitID)
 			}
 		case ebiten.StandardGamepadButtonLeftRight:
-			if axisX > 0.25 {
-				*buttons |= 1 << uint(bitID)
+			if x > 0.25 {
+				bits |= 1 << uint(bitID)
 			}
 		case ebiten.StandardGamepadButtonLeftTop:
-			if axisY < -0.25 {
-				*buttons |= 1 << uint(bitID)
+			if y < -0.25 {
+				bits |= 1 << uint(bitID)
 			}
 		case ebiten.StandardGamepadButtonLeftBottom:
-			if axisY > 0.25 {
-				*buttons |= 1 << uint(bitID)
+			if y > 0.25 {
+				bits |= 1 << uint(bitID)
 			}
 		}
 	}
+	return bits
+}
+
+// PollAnalog reads a player's analog input for a core that accepts it.
+// Nothing is sent as analog (a zero state) when the player has no
+// connected pad or the profile uses no stick as analog. Otherwise the
+// sticks set to analog are sent as present, StickDpad carries the left
+// stick through the D-pad bindings, and the trigger values are filled for
+// the buttons the core lists in info.Triggers (at most
+// coreif.MaxAnalogTriggers). keyboard is true for P1, whose held bound
+// keys give a trigger value of 1.
+func PollAnalog(mapping InputMapping, info coreif.AnalogInfo, gamepadID ebiten.GamepadID,
+	hasGamepad bool, keyboard bool, sticks playerSticks) coreif.AnalogState {
+	var s coreif.AnalogState
+	if !hasGamepad || (!sticks.leftAnalog && !sticks.rightAnalog) {
+		return s
+	}
+
+	if sticks.leftAnalog {
+		x := ebiten.StandardGamepadAxisValue(gamepadID, ebiten.StandardGamepadAxisLeftStickHorizontal)
+		y := ebiten.StandardGamepadAxisValue(gamepadID, ebiten.StandardGamepadAxisLeftStickVertical)
+		s.Sticks[0] = coreif.AnalogStick{X: float32(x), Y: float32(y), Present: true}
+		s.StickDpad = stickDpadBits(mapping, x, y)
+	}
+	if sticks.rightAnalog {
+		x := ebiten.StandardGamepadAxisValue(gamepadID, ebiten.StandardGamepadAxisRightStickHorizontal)
+		y := ebiten.StandardGamepadAxisValue(gamepadID, ebiten.StandardGamepadAxisRightStickVertical)
+		s.Sticks[1] = coreif.AnalogStick{X: float32(x), Y: float32(y), Present: true}
+	}
+
+	for i, id := range info.Triggers {
+		if i >= coreif.MaxAnalogTriggers {
+			break
+		}
+		var v float64
+		if padBtn, ok := mapping.Gamepad[id]; ok {
+			v = ebiten.StandardGamepadButtonValue(gamepadID, padBtn)
+		}
+		if keyboard {
+			if key, ok := mapping.Keys[id]; ok && ebiten.IsKeyPressed(key) {
+				v = 1
+			}
+		}
+		s.Triggers[i] = float32(v)
+	}
+	return s
 }

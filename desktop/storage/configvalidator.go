@@ -266,6 +266,9 @@ func validateInputConfig(config *ConfigData, isValidKey, isValidPad func(string)
 		if p.RumbleScale < 0 || p.RumbleScale > 3.0 {
 			errors = append(errors, fmt.Sprintf("input.profiles[%d].rumbleScale: %.2f (valid: 0.0-3.0)", i, p.RumbleScale))
 		}
+		if !ValidSticks(p.Sticks) {
+			errors = append(errors, fmt.Sprintf("input.profiles[%d].sticks: %q (valid: %s, %s, %s)", i, p.Sticks, SticksDpad, SticksLeft, SticksLeftRight))
+		}
 		for btn, padName := range p.Bindings {
 			if !isValidPad(padName) {
 				errors = append(errors, fmt.Sprintf("input.profiles[%d].bindings[%q]: invalid pad %q", i, btn, padName))
@@ -296,9 +299,9 @@ func validateInputConfig(config *ConfigData, isValidKey, isValidPad func(string)
 // correctInputConfig removes invalid entries from input override maps and
 // profile/player configuration. Profiles missing identity fields are dropped,
 // duplicate IDs and duplicate names per controller model are dropped, invalid
-// bindings are removed, out-of-range rumble scales are reset to the default,
-// the players list is clamped, and dangling player profile references are
-// cleared.
+// bindings are removed, out-of-range rumble scales and unknown sticks values
+// are reset to the default, the players list is clamped, and dangling player
+// profile references are cleared.
 // isValidKey checks if a key name is valid, isValidPad checks if a pad name is valid.
 func correctInputConfig(config *ConfigData, isValidKey, isValidPad func(string) bool) {
 	for btn, keyName := range config.Input.P1Keyboard {
@@ -326,6 +329,9 @@ func correctInputConfig(config *ConfigData, isValidKey, isValidPad func(string) 
 		seenNames[nameKey] = true
 		if p.RumbleScale < 0 || p.RumbleScale > 3.0 {
 			p.RumbleScale = DefaultRumbleScale
+		}
+		if !ValidSticks(p.Sticks) {
+			p.Sticks = SticksDpad
 		}
 		for btn, padName := range p.Bindings {
 			if !isValidPad(padName) {

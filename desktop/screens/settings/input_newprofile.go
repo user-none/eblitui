@@ -116,6 +116,7 @@ func (s *InputSection) createProfile() {
 		Controller:  s.newController,
 		Name:        name,
 		RumbleScale: storage.DefaultRumbleScale,
+		Sticks:      storage.SticksDpad,
 	})
 	s.switchView(inputViewMain, "input-profile-"+id+"-edit")
 }

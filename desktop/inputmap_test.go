@@ -333,6 +333,51 @@ func TestBuildMappingFromConfigDefaults(t *testing.T) {
 	}
 }
 
+func TestStickDpadBits(t *testing.T) {
+	m := BuildMappingFromConfig(nil, nil, nil)
+	const (
+		up    = 1 << coreif.ButtonUp
+		down  = 1 << coreif.ButtonDown
+		left  = 1 << coreif.ButtonLeft
+		right = 1 << coreif.ButtonRight
+	)
+	tests := []struct {
+		name string
+		x, y float64
+		want uint32
+	}{
+		{"center", 0, 0, 0},
+		{"at threshold", 0.25, -0.25, 0},
+		{"past threshold left", -0.26, 0, left},
+		{"right", 1, 0, right},
+		{"up", 0, -1, up},
+		{"down", 0, 1, down},
+		{"up-right diagonal", 0.7, -0.7, up | right},
+		{"down-left diagonal", -0.7, 0.7, down | left},
+	}
+	for _, tt := range tests {
+		if got := stickDpadBits(m, tt.x, tt.y); got != tt.want {
+			t.Errorf("%s: stickDpadBits(%v, %v) = 0x%X, want 0x%X", tt.name, tt.x, tt.y, got, tt.want)
+		}
+	}
+}
+
+func TestStickDpadBitsFollowsBindings(t *testing.T) {
+	buttons := []coreif.Button{{Name: "Start", ID: 7, DefaultPad: "Start"}}
+
+	// Up and Down swapped: the stick follows the corrected directions.
+	m := BuildMappingFromConfig(buttons, nil, map[string]string{"Up": "DpadDown", "Down": "DpadUp"})
+	if got := stickDpadBits(m, 0, -1); got != 1<<coreif.ButtonDown {
+		t.Errorf("stick up with Up/Down swapped = 0x%X, want 0x%X", got, uint32(1<<coreif.ButtonDown))
+	}
+
+	// A D-pad direction bound to Start: the stick presses Start.
+	m = BuildMappingFromConfig(buttons, nil, map[string]string{"Up": "Select", "Start": "DpadUp"})
+	if got := stickDpadBits(m, 0, -1); got != 1<<7 {
+		t.Errorf("stick up with DpadUp bound to Start = 0x%X, want 0x%X", got, uint32(1<<7))
+	}
+}
+
 func TestBuildMappingFromConfigOverrides(t *testing.T) {
 	buttons := []coreif.Button{
 		{Name: "A", ID: 4, DefaultKey: "J", DefaultPad: "A"},

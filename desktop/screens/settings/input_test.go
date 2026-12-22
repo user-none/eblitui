@@ -128,3 +128,103 @@ func TestProfileDeleteTwoPresses(t *testing.T) {
 		t.Errorf("pending focus = %q, want New Profile", focus.pending)
 	}
 }
+
+// useTempDataDir keeps any config write in a temp data directory
+func useTempDataDir(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	t.Setenv("APPDATA", dir)
+}
+
+func TestProfileSticksRow(t *testing.T) {
+	useTempDataDir(t)
+
+	tests := []struct {
+		name   string
+		sticks int
+		stored string
+		labels []string // shown label, then after each press
+		saved  []string // stored value after each press
+	}{
+		{"1-stick core from empty", 1, "", []string{"Left stick as D-pad", "Left analog", "Left stick as D-pad"},
+			[]string{storage.SticksLeft, storage.SticksDpad}},
+		{"1-stick core with left_right stored", 1, storage.SticksLeftRight, []string{"Left analog", "Left stick as D-pad"},
+			[]string{storage.SticksDpad}},
+		{"1-stick core with unknown stored", 1, "right", []string{"Left stick as D-pad", "Left analog"},
+			[]string{storage.SticksLeft}},
+		{"2-stick core cycles all three", 2, storage.SticksDpad, []string{"Left stick as D-pad", "Left analog", "Left + Right analog", "Left stick as D-pad"},
+			[]string{storage.SticksLeft, storage.SticksLeftRight, storage.SticksDpad}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := storage.DefaultConfig()
+			id := config.AddProfile(storage.ControllerProfile{Name: "Pad", Sticks: tt.stored})
+			cb := &inputCallback{}
+			s := NewInputSection(cb, config, coreif.SystemInfo{Analog: coreif.AnalogInfo{Sticks: tt.sticks}})
+			s.profileID = id
+			focus := newInputFocus()
+			s.focus = focus
+			stored := func() *storage.ControllerProfile {
+				input := config.Values().Input
+				return input.ProfileByID(id)
+			}
+			build := func() {
+				s.buildProfileSticksRow(focus, stored())
+			}
+
+			build()
+			if got := inputButtonLabel(t, focus.targets["input-profile-sticks"]); got != tt.labels[0] {
+				t.Fatalf("initial label = %q, want %q", got, tt.labels[0])
+			}
+			for i, want := range tt.saved {
+				pressInputButton(t, focus.targets["input-profile-sticks"])
+				if got := stored().Sticks; got != want {
+					t.Fatalf("press %d: stored = %q, want %q", i+1, got, want)
+				}
+				if focus.pending != "input-profile-sticks" {
+					t.Errorf("press %d: pending focus = %q, want input-profile-sticks", i+1, focus.pending)
+				}
+				build()
+				if got := inputButtonLabel(t, focus.targets["input-profile-sticks"]); got != tt.labels[i+1] {
+					t.Fatalf("press %d: label = %q, want %q", i+1, got, tt.labels[i+1])
+				}
+			}
+		})
+	}
+}
+
+func TestProfileNavZonesSticks(t *testing.T) {
+	s := &InputSection{view: inputViewProfile}
+	if got := s.NavZones(); len(got) != 3 || got[1] != "input-pad-bindings" {
+		t.Errorf("no analog: zones = %v, want rumble, bindings, actions", got)
+	}
+	s.systemInfo.Analog.Sticks = 1
+	if got := s.NavZones(); len(got) != 4 || got[1] != "input-profile-sticks" {
+		t.Errorf("analog: zones = %v, want rumble, sticks, bindings, actions", got)
+	}
+}
+
+func TestCreateProfileSticksDefault(t *testing.T) {
+	useTempDataDir(t)
+
+	config := storage.DefaultConfig()
+	s := NewInputSection(&inputCallback{}, config, coreif.SystemInfo{})
+	s.focus = newInputFocus()
+	s.newSDLID = "sdl1"
+	s.newController = "Pad"
+	s.nameInput = widgets.StyledTextInput("Profile name", false, 200)
+	s.nameInput.SetText("one")
+
+	s.createProfile()
+
+	profs := config.Values().Input.Profiles
+	if len(profs) != 1 {
+		t.Fatalf("profiles = %+v, want one", profs)
+	}
+	if profs[0].Sticks != storage.SticksDpad {
+		t.Errorf("new profile Sticks = %q, want %q", profs[0].Sticks, storage.SticksDpad)
+	}
+}

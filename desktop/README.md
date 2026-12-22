@@ -167,6 +167,7 @@ The app is a state machine that transitions between screens:
 - Aspect-ratio-correct scaling with optional display cropping
 - Keyboard input: WASD for D-pad, JKL/UIO for buttons
 - Gamepad input: standard layout with 2-player support
+- Analog stick and trigger input for cores that accept it
 - Gamepad rumble/haptic feedback via .erumble rumble files
 - Pause menu with resume, return to library, and exit options
 - Play time tracking per game
@@ -189,6 +190,25 @@ The app is a state machine that transitions between screens:
 - 1x / 2x / 3x speed toggle
 - Audio averaging for downsampled playback
 - Optional mute during fast forward
+
+### Analog Input
+
+Each controller profile has a Sticks setting: Left stick as D-pad (the
+default), Left analog, or Left + Right analog. It is shown only for a core
+that declares analog sticks (`SystemInfo.Analog`), and Left + Right analog
+only for a core with 2 sticks. Analog input is sent only to a core that
+implements `coreif.AnalogInputReceiver`.
+
+- Left stick as D-pad: the left stick presses the buttons the D-pad is
+  bound to, as for any core. Controllers whose D-pad is reported as the
+  left stick need this setting.
+- Left analog / Left + Right analog: the stick values are sent to the
+  core through `SetAnalog`, along with the buttons the left stick presses
+  through the D-pad bindings, and the analog values of the core's trigger
+  buttons. The core decides per game whether to use the stick as analog
+  or as the D-pad.
+
+A core without analog input always gets the left stick as the D-pad.
 
 ### Rumble
 
@@ -324,7 +344,7 @@ Organized in tabbed sections:
 - **Appearance** - Theme
 - **Video** - Shader effects for UI and gameplay
 - **Audio** - Volume, mute, fast-forward mute
-- **Input** - Button bindings, rumble level
+- **Input** - Button bindings, rumble level, analog sticks
 - **Rewind** - Enable/disable, buffer size, frame step
 - **RetroAchievements** - Login, notification preferences, modes
 

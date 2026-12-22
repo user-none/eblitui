@@ -40,14 +40,16 @@ type GameplayManager struct {
 	factory    coreif.CoreFactory
 	systemInfo coreif.SystemInfo
 	mappings   [maxPlayers]InputMapping // per-player input mappings
+	sticks     [maxPlayers]playerSticks // per-player stick handling, resolved in finishLaunch
 
 	// Emulation state
 	emulator        coreif.Emulator
-	saveStater      coreif.SaveStater         // Detected at launch (may be nil)
-	batterySaver    coreif.BatterySaver       // Detected at launch (may be nil)
-	aspectProvider  coreif.AspectProvider     // Detected at launch (may be nil)
-	renderInfo      coreif.RenderInfoProvider // Detected at launch (may be nil)
-	memoryInspector coreif.Memory             // Detected at launch (may be nil)
+	saveStater      coreif.SaveStater          // Detected at launch (may be nil)
+	batterySaver    coreif.BatterySaver        // Detected at launch (may be nil)
+	aspectProvider  coreif.AspectProvider      // Detected at launch (may be nil)
+	renderInfo      coreif.RenderInfoProvider  // Detected at launch (may be nil)
+	memoryInspector coreif.Memory              // Detected at launch (may be nil)
+	analogReceiver  coreif.AnalogInputReceiver // Detected at launch (may be nil)
 	renderer        *FramebufferRenderer
 	audioPlayer     *AudioPlayer
 	framePacer      *framePacer
@@ -702,7 +704,15 @@ func (gm *GameplayManager) finishLaunch(l *gameLaunch) {
 	gm.aspectProvider, _ = emu.(coreif.AspectProvider)
 	gm.renderInfo, _ = emu.(coreif.RenderInfoProvider)
 	gm.memoryInspector, _ = emu.(coreif.Memory)
+	gm.analogReceiver, _ = emu.(coreif.AnalogInputReceiver)
 	gm.perfOverlay.Stats().Reset(gm.renderInfo)
+
+	// Resolve each player's stick handling from the assigned profile. This
+	// runs before l.begin, so the emulation goroutine only reads
+	// analogReceiver after it is set.
+	for p := 0; p < maxPlayers; p++ {
+		gm.sticks[p] = resolvePlayerSticks(gm.systemInfo.Analog, gm.analogReceiver != nil, cfg.Input.PlayerProfile(p))
+	}
 
 	// Create renderer and shared structures for the emulation goroutine
 	gm.renderer = NewFramebufferRenderer(gm.systemInfo.PixelAspectRatio)
@@ -813,9 +823,12 @@ func (gm *GameplayManager) emulationLoop(l *gameLaunch) {
 		gm.framePacer.wait(gm.audioPlayer.Buffered())
 
 		// Read input from shared state
-		buttons := gm.sharedInput.Read()
+		buttons, analog := gm.sharedInput.Read()
 		for player := 0; player < maxPlayers; player++ {
 			gm.emulator.SetInput(player, buttons[player])
+			if gm.analogReceiver != nil {
+				gm.analogReceiver.SetAnalog(player, analog[player])
+			}
 		}
 
 		// Read turbo state
@@ -975,9 +988,9 @@ func (gm *GameplayManager) Update() (pauseMenuOpened bool, err error) {
 	// game input neutral until every held input is released, so nothing from
 	// the overlay interaction leaks into the game.
 	if gm.resumeInputGuard {
-		p1, p2 := gm.pollButtons()
-		gm.sharedInput.Set(0, 0)
-		gm.sharedInput.Set(1, 0)
+		p1, p2 := gm.pollButtons(true)
+		gm.sharedInput.Set(0, 0, coreif.AnalogState{})
+		gm.sharedInput.Set(1, 0, coreif.AnalogState{})
 		if p1 == 0 && p2 == 0 {
 			gm.resumeInputGuard = false
 		}
@@ -1197,6 +1210,8 @@ func (gm *GameplayManager) Exit(saveResume bool) {
 	gm.saveStater = nil
 	gm.batterySaver = nil
 	gm.memoryInspector = nil
+	gm.analogReceiver = nil
+	gm.sticks = [maxPlayers]playerSticks{}
 	if gm.renderer != nil {
 		gm.renderer.Release()
 		gm.renderer = nil
@@ -1212,26 +1227,59 @@ func (gm *GameplayManager) Exit(saveResume bool) {
 	ebiten.SetTPS(60)
 }
 
+// playerSticks is a player's stick handling, resolved once at launch.
+type playerSticks struct {
+	leftAnalog  bool // false: the left stick is mirrored into SetInput as the D-pad
+	rightAnalog bool
+}
+
+// resolvePlayerSticks returns a player's stick handling for the running
+// core. With no analog receiver, a core declaring no sticks, or no
+// profile, nothing is analog and the left stick is mirrored into the
+// D-pad, as for any core without analog input. Otherwise it follows the
+// profile, with the right stick analog only for a core declaring 2 sticks.
+func resolvePlayerSticks(info coreif.AnalogInfo, hasReceiver bool, prof *storage.ControllerProfile) playerSticks {
+	sticks := min(max(info.Sticks, 0), 2)
+	if !hasReceiver || sticks == 0 || prof == nil {
+		return playerSticks{}
+	}
+	return playerSticks{
+		leftAnalog:  prof.LeftStickAnalog(),
+		rightAnalog: sticks == 2 && prof.RightStickAnalog(),
+	}
+}
+
 // pollButtons reads the current button bitmasks for both players using the
 // player-to-controller assignment. Player 1 always includes the keyboard;
-// a player with no bound controller reads 0 from the pad.
-func (gm *GameplayManager) pollButtons() (p1, p2 uint32) {
+// a player with no bound controller reads 0 from the pad. The left stick is
+// mirrored into the D-pad bindings for a player whose left stick is not
+// analog, and for every player with forceMirror, which the resume input
+// guard uses so a pushed stick counts as held input.
+func (gm *GameplayManager) pollButtons(forceMirror bool) (p1, p2 uint32) {
 	p1Pad, p1HasPad := gm.assignment.PadFor(0)
-	p1 = PollButtons(gm.mappings[0], p1Pad, p1HasPad)
+	p1 = PollButtons(gm.mappings[0], p1Pad, p1HasPad, forceMirror || !gm.sticks[0].leftAnalog)
 
 	if p2Pad, ok := gm.assignment.PadFor(1); ok {
-		p2 = PollGamepadButtons(gm.mappings[1], p2Pad)
+		p2 = PollGamepadButtons(gm.mappings[1], p2Pad, forceMirror || !gm.sticks[1].leftAnalog)
 	}
 	return p1, p2
 }
 
 // pollInputToShared reads input and writes it to the shared input state
 // for the emulation goroutine to consume. Both players are always written
-// so a disconnected controller reads as no buttons held.
+// so a disconnected controller reads as no buttons held and no analog
+// input.
 func (gm *GameplayManager) pollInputToShared() {
-	p1, p2 := gm.pollButtons()
-	gm.sharedInput.Set(0, p1)
-	gm.sharedInput.Set(1, p2)
+	p1, p2 := gm.pollButtons(false)
+	var a1, a2 coreif.AnalogState
+	if gm.analogReceiver != nil {
+		p1Pad, p1HasPad := gm.assignment.PadFor(0)
+		a1 = PollAnalog(gm.mappings[0], gm.systemInfo.Analog, p1Pad, p1HasPad, true, gm.sticks[0])
+		p2Pad, p2HasPad := gm.assignment.PadFor(1)
+		a2 = PollAnalog(gm.mappings[1], gm.systemInfo.Analog, p2Pad, p2HasPad, false, gm.sticks[1])
+	}
+	gm.sharedInput.Set(0, p1, a1)
+	gm.sharedInput.Set(1, p2, a2)
 }
 
 // handleTurboKey checks F4 to cycle turbo speed: Off -> 2x -> 3x -> Off.

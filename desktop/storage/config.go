@@ -614,6 +614,12 @@ func (c *Config) SetProfileRumbleScale(id string, scale float64) {
 	c.updateProfile(id, func(p *ControllerProfile) { p.RumbleScale = scale })
 }
 
+// SetProfileSticks sets what a controller profile's sticks are used for
+// (SticksDpad, SticksLeft or SticksLeftRight).
+func (c *Config) SetProfileSticks(id, sticks string) {
+	c.updateProfile(id, func(p *ControllerProfile) { p.Sticks = sticks })
+}
+
 // SetProfileBinding sets a controller profile's pad button for a button;
 // an empty pad button removes the override.
 func (c *Config) SetProfileBinding(id, button, padButton string) {
