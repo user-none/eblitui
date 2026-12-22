@@ -21,6 +21,10 @@ type Emulator interface {
 	GetAudioSamples() []int16
 
 	// SetInput sets controller state as a button bitmask for the given player.
+	// For a core implementing AnalogInputReceiver, the stick arrives in
+	// AnalogState when stick 0 is present there, and is then not in the
+	// buttons. When stick 0 is not present, the stick is already in the
+	// buttons, as for any other core.
 	SetInput(player int, buttons uint32)
 
 	// GetTiming returns FPS and scanline count for the current region.

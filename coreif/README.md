@@ -100,6 +100,36 @@ interface and the UI shows none of its status.
   when the step is not counted). The text is the core's own and is
   shown as given.
 
+### AnalogInputReceiver (optional)
+
+Accepts analog stick and trigger input. A core declares what it takes in
+`SystemInfo.Analog` (`AnalogInfo`) and implements this interface.
+
+- `SetAnalog(player int, state AnalogState)` - Called every frame for every
+  player, after `SetInput`.
+
+`AnalogState` carries:
+
+- `Sticks [2]AnalogStick` - Stick 0 is the host's left stick, stick 1 the
+  right. Each has `X` and `Y` (-1..1, negative is left / up) and `Present`,
+  true when the stick is sent as analog.
+- `StickDpad uint32` - The button bits stick 0 presses through the player's
+  d-pad bindings, in the `SetInput` bit layout. In practice these are the
+  d-pad bits, but a d-pad direction bound to another button sets that
+  button's bit. Set only when stick 0 is present.
+- `Triggers [MaxAnalogTriggers]float32` - The analog value, 0..1, of each
+  button listed in `AnalogInfo.Triggers`, in that order. Filled only when a
+  stick is sent as analog.
+
+Contract:
+
+- When stick 0 is present, `SetInput` carries no bits from the stick. A
+  core not using stick 0 as analog for the current game ORs `StickDpad`
+  into its buttons.
+- When stick 0 is not present, the UI has already mirrored the stick into
+  the `SetInput` buttons, as for a core without this interface, and
+  `StickDpad` is 0.
+
 ### SaveStater (optional)
 
 Enables save states, rewind, and auto-save. Implement on the Emulator struct
@@ -276,6 +306,7 @@ separately.
 | `CoreName` | `string` | Core implementation name |
 | `CoreVersion` | `string` | Core version string |
 | `Disc` | `bool` | True if content is a disc image (provided via `SetDisc`) |
+| `Analog` | `AnalogInfo` | Analog input the core accepts: `Sticks` (0-2) and `Triggers` (button bit IDs that also carry an analog value, at most `MaxAnalogTriggers`). Zero for none |
 
 ## Implementing a Core
 

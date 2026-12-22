@@ -3,23 +3,6 @@
 
 package coreif
 
-// Standard d-pad button bit positions (always bits 0-3).
-const (
-	ButtonUp    = 0
-	ButtonDown  = 1
-	ButtonLeft  = 2
-	ButtonRight = 3
-)
-
-// Button describes a system-specific button with its display name
-// and bit position in the input bitmask.
-type Button struct {
-	Name       string
-	ID         int    // Bit position in the uint32 bitmask (4+)
-	DefaultKey string // Default keyboard key for desktop UI (e.g., "J", "Enter")
-	DefaultPad string // Default gamepad button for desktop UI (e.g., "A", "Start")
-}
-
 // CoreOptionType identifies the kind of core option.
 type CoreOptionType int
 
@@ -98,6 +81,7 @@ type SystemInfo struct {
 	BigEndianMemory  bool // true for big-endian CPUs (e.g. 68K)
 	Disc             bool // true if content is a disc image (use SetDisc)
 	BIOSOptions      []BIOSOption
+	Analog           AnalogInfo // analog input the core accepts; zero for none
 }
 
 // DisplayAspectRatio computes the PAR-corrected display aspect ratio
