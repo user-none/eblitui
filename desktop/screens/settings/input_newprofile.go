@@ -5,6 +5,7 @@ package settings
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/ebitenui/ebitenui/widget"
@@ -14,15 +15,76 @@ import (
 	"github.com/user-none/eblitui/desktop/widgets"
 )
 
+// newProfileFocusKey returns the button the new-profile view starts on:
+// Create, which it has when a controller is connected, otherwise Cancel.
+func newProfileFocusKey(models []padModel) string {
+	if len(models) > 0 {
+		return "input-newp-create"
+	}
+	return "input-newp-cancel"
+}
+
+// defaultModel returns the controller to select for a new profile: the
+// first without a profile, or the first when all have one. models is not
+// empty.
+func (s *InputSection) defaultModel(models []padModel) padModel {
+	profs := s.config.Values().Input.Profiles
+	for _, m := range models {
+		if !slices.ContainsFunc(profs, func(p storage.ControllerProfile) bool { return p.MatchesPad(m.sdlID, m.name) }) {
+			return m
+		}
+	}
+	return models[0]
+}
+
+// freeProfileName returns the first "Profile N" that no profile of the
+// controller model has.
+func (s *InputSection) freeProfileName(m padModel) string {
+	for n := 1; ; n++ {
+		name := fmt.Sprintf("Profile %d", n)
+		if s.validateProfileName(name, m.sdlID, m.name, "") == "" {
+			return name
+		}
+	}
+}
+
+// modelSelected reports whether m is the selected controller model.
+func (s *InputSection) modelSelected(m padModel) bool {
+	return s.newSDLID == m.sdlID && s.newController == m.name
+}
+
+// selectModel selects the controller of the new profile and suggests a name
+// for it. A name the user typed is left alone.
+func (s *InputSection) selectModel(m padModel) {
+	previous := s.suggestedName
+	s.newSDLID = m.sdlID
+	s.newController = m.name
+	s.suggestedName = s.freeProfileName(m)
+	s.nameError = ""
+	if s.nameInput == nil {
+		return
+	}
+	if text := strings.TrimSpace(s.nameInput.GetText()); text == "" || text == previous {
+		s.nameInput.SetText(s.suggestedName)
+	}
+}
+
 // buildNewProfileView creates the new-profile view: connected controller
 // selection plus name entry.
 func (s *InputSection) buildNewProfileView(focus types.FocusManager, section *widget.Container) {
 	section.AddChild(widgets.SectionHeader("New Profile"))
 
-	models := connectedModels()
+	models := s.models
 	if len(models) == 0 {
+		// The name field is not shown, but keeps its text for when a
+		// controller is connected
+		s.textInputs = nil
 		section.AddChild(widgets.NoticeText("No controllers connected. Connect one to create a profile."))
 	} else {
+		if s.suggestedName == "" || !slices.ContainsFunc(models, s.modelSelected) {
+			s.selectModel(s.defaultModel(models))
+		}
+
 		section.AddChild(widgets.NoticeText("Controller (connected):"))
 		modelKeys := make([]string, 0, len(models))
 		for i, m := range models {
@@ -31,7 +93,7 @@ func (s *InputSection) buildNewProfileView(focus types.FocusManager, section *wi
 		}
 		focus.RegisterNavZone("input-models", types.NavZoneVertical, modelKeys, 0)
 
-		section.AddChild(s.buildNameRow(""))
+		section.AddChild(s.buildNameRow(s.suggestedName))
 	}
 
 	if s.nameError != "" {
@@ -65,11 +127,10 @@ func (s *InputSection) buildNewProfileView(focus types.FocusManager, section *wi
 func (s *InputSection) buildModelRow(focus types.FocusManager, index int, m padModel) *widget.Container {
 	row := widgets.SettingsRow(2)
 
-	selected := s.newSDLID == m.sdlID && s.newController == m.name
 	focusKey := fmt.Sprintf("input-model-%d", index)
 
 	btn := widget.NewButton(
-		widget.ButtonOpts.Image(style.ActiveButtonImage(selected)),
+		widget.ButtonOpts.Image(style.ActiveButtonImage(s.modelSelected(m))),
 		widget.ButtonOpts.Text(m.name, style.FontFace(), style.ButtonTextColor()),
 		widget.ButtonOpts.TextPadding(widget.NewInsetsSimple(style.ButtonPaddingSmall)),
 		widget.ButtonOpts.WidgetOpts(
@@ -78,9 +139,7 @@ func (s *InputSection) buildModelRow(focus types.FocusManager, index int, m padM
 			}),
 		),
 		widget.ButtonOpts.ClickedHandler(func(args *widget.ButtonClickedEventArgs) {
-			s.newSDLID = m.sdlID
-			s.newController = m.name
-			s.nameError = ""
+			s.selectModel(m)
 			s.focus.SetPendingFocus(focusKey)
 			s.callback.RequestRebuild()
 		}),

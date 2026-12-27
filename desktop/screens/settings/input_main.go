@@ -189,7 +189,7 @@ func (s *InputSection) buildNewProfileRow(focus types.FocusManager) *widget.Cont
 	row.AddChild(widget.NewContainer())
 
 	btn := widgets.TextButton("New Profile...", style.ButtonPaddingSmall, func(args *widget.ButtonClickedEventArgs) {
-		s.switchView(inputViewNewProfile, "input-newp-cancel")
+		s.switchView(inputViewNewProfile, newProfileFocusKey(s.listModels()))
 	})
 	focus.RegisterFocusButton("input-new-profile", btn)
 	row.AddChild(btn)

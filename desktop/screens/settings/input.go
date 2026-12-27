@@ -5,6 +5,7 @@ package settings
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/ebitenui/ebitenui/widget"
 	"github.com/hajimehoshi/ebiten/v2"
@@ -82,9 +83,14 @@ type InputSection struct {
 	nameInput  *widget.TextInput
 	nameError  string
 
+	// Connected controller models, as of the last build or change seen
+	models     []padModel
+	listModels func() []padModel // returns the models connected now
+
 	// New-profile controller selection
 	newSDLID      string
 	newController string
+	suggestedName string // name suggested for the selected controller
 }
 
 // NewInputSection creates a new input section
@@ -93,6 +99,7 @@ func NewInputSection(callback types.ScreenCallback, config *storage.Config, syst
 		callback:   callback,
 		config:     config,
 		systemInfo: systemInfo,
+		listModels: connectedModels,
 	}
 }
 
@@ -162,11 +169,13 @@ func profileDisplay(p *storage.ControllerProfile) string {
 	return p.Controller + " - " + p.Name
 }
 
-// Update handles per-frame input capture and text input shortcuts
+// Update handles per-frame input capture, text input shortcuts and
+// controllers being connected or disconnected
 func (s *InputSection) Update() {
 	if s.textInputs != nil {
 		s.textInputs.Update()
 	}
+	s.updateModels()
 
 	if !s.capturing {
 		return
@@ -184,6 +193,27 @@ func (s *InputSection) Update() {
 	case inputViewProfile:
 		s.updateProfileCapture()
 	}
+}
+
+// updateModels rebuilds a view that shows the connected controllers when
+// they have changed since it was built.
+func (s *InputSection) updateModels() {
+	if s.view != inputViewProfile && s.view != inputViewNewProfile {
+		return
+	}
+	models := s.listModels()
+	if slices.Equal(models, s.models) {
+		return
+	}
+	// Create comes and goes with the first controller, and a controller row
+	// that goes away can hold the focus
+	if s.view == inputViewNewProfile && (len(s.models) == 0 || len(models) < len(s.models)) {
+		s.focus.SetPendingFocus(newProfileFocusKey(models))
+	}
+	// Recorded here so the change requests one rebuild even while another
+	// settings section is shown and this one is not built
+	s.models = models
+	s.callback.RequestRebuild()
 }
 
 // cancelCapture exits capture mode without changing bindings
@@ -240,6 +270,7 @@ func (s *InputSection) switchView(view inputView, focusKey string) {
 	if view != inputViewNewProfile {
 		s.newSDLID = ""
 		s.newController = ""
+		s.suggestedName = ""
 	}
 	if focusKey != "" {
 		s.focus.SetPendingFocus(focusKey)
@@ -302,6 +333,7 @@ func (s *InputSection) validateProfileName(name, sdlID, controller, excludeID st
 // Build creates the input section UI for the current view
 func (s *InputSection) Build(focus types.FocusManager) *widget.Container {
 	s.focus = focus
+	s.models = s.listModels()
 
 	outer := widgets.FillContainer()
 
@@ -400,8 +432,14 @@ func (s *InputSection) buildActionRow(focus types.FocusManager, actions ...actio
 	return widgets.ActionRow(buttons...)
 }
 
-// buildNameRow creates the profile name entry row.
-func (s *InputSection) buildNameRow(current string) *widget.Container {
+// buildNameRow creates the profile name entry row. The field starts with
+// initial when the view opens and keeps its text when the view is rebuilt.
+func (s *InputSection) buildNameRow(initial string) *widget.Container {
+	text := initial
+	if s.nameInput != nil {
+		text = s.nameInput.GetText()
+	}
+
 	row := widget.NewContainer(
 		widget.ContainerOpts.Layout(widget.NewGridLayout(
 			widget.GridLayoutOpts.Columns(2),
@@ -424,8 +462,8 @@ func (s *InputSection) buildNameRow(current string) *widget.Container {
 	s.textInputs = widgets.NewTextInputGroup()
 	s.nameInput = widgets.StyledTextInput("Profile name", false, style.Px(200))
 	s.textInputs.Add(s.nameInput)
-	if current != "" {
-		s.nameInput.SetText(current)
+	if text != "" {
+		s.nameInput.SetText(text)
 	}
 	row.AddChild(s.nameInput)
 
@@ -472,7 +510,7 @@ func (s *InputSection) FirstNavZone() string {
 	case inputViewProfile:
 		return "input-profile-rumble"
 	case inputViewNewProfile:
-		if len(connectedModels()) > 0 {
+		if len(s.models) > 0 {
 			return "input-models"
 		}
 		return "input-newp-actions"

@@ -207,6 +207,223 @@ func TestProfileNavZonesSticks(t *testing.T) {
 	}
 }
 
+// newProfileFixture is an input section whose connected controllers the
+// test sets, showing the new-profile view.
+type newProfileFixture struct {
+	*InputSection
+	config *storage.Config
+	focus  *inputFocus
+	cb     *inputCallback
+	pads   []padModel
+}
+
+func newNewProfileFixture(t *testing.T, pads []padModel, profiles ...storage.ControllerProfile) *newProfileFixture {
+	t.Helper()
+	useTempDataDir(t)
+	f := &newProfileFixture{
+		config: storage.DefaultConfig(),
+		focus:  newInputFocus(),
+		cb:     &inputCallback{},
+		pads:   pads,
+	}
+	for _, p := range profiles {
+		f.config.AddProfile(p)
+	}
+	f.InputSection = NewInputSection(f.cb, f.config, coreif.SystemInfo{})
+	f.listModels = func() []padModel { return f.pads }
+	f.Build(f.focus)
+	pressInputButton(t, f.focus.targets["input-new-profile"])
+	f.rebuild()
+	return f
+}
+
+// rebuild builds the section again, as a requested rebuild does
+func (f *newProfileFixture) rebuild() {
+	f.focus.targets = make(map[string]widget.Focuser)
+	f.Build(f.focus)
+}
+
+func (f *newProfileFixture) press(t *testing.T, key string) {
+	t.Helper()
+	pressInputButton(t, f.focus.targets[key])
+	f.rebuild()
+}
+
+func (f *newProfileFixture) check(t *testing.T, controller, name string) {
+	t.Helper()
+	if f.newController != controller {
+		t.Errorf("selected controller = %q, want %q", f.newController, controller)
+	}
+	if got := f.nameInput.GetText(); got != name {
+		t.Errorf("name = %q, want %q", got, name)
+	}
+}
+
+var (
+	padA = padModel{sdlID: "a", name: "Pad A", count: 1}
+	padB = padModel{sdlID: "b", name: "Pad B", count: 1}
+)
+
+func profileFor(m padModel, name string) storage.ControllerProfile {
+	return storage.ControllerProfile{SDLID: m.sdlID, Controller: m.name, Name: name}
+}
+
+func TestNewProfileDefaults(t *testing.T) {
+	tests := []struct {
+		name       string
+		profiles   []storage.ControllerProfile
+		controller string
+		suggested  string
+	}{
+		{"no profiles", nil, "Pad A", "Profile 1"},
+		{"first has a profile", []storage.ControllerProfile{profileFor(padA, "default")}, "Pad B", "Profile 1"},
+		{"all have profiles", []storage.ControllerProfile{profileFor(padA, "default"), profileFor(padB, "x")}, "Pad A", "Profile 1"},
+		{"lowest free number", []storage.ControllerProfile{
+			profileFor(padB, "Profile 2"), profileFor(padA, "Profile 1"), profileFor(padA, "Profile 3"),
+		}, "Pad A", "Profile 2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newNewProfileFixture(t, []padModel{padA, padB}, tt.profiles...)
+			f.check(t, tt.controller, tt.suggested)
+			if f.focus.pending != "input-newp-create" {
+				t.Errorf("pending focus = %q, want Create", f.focus.pending)
+			}
+
+			before := len(f.config.Values().Input.Profiles)
+			f.press(t, "input-newp-create")
+			profs := f.config.Values().Input.Profiles
+			if len(profs) != before+1 {
+				t.Fatalf("%d profiles, want %d", len(profs), before+1)
+			}
+			if p := profs[before]; p.Controller != tt.controller || p.Name != tt.suggested {
+				t.Errorf("created %q for %q, want %q for %q", p.Name, p.Controller, tt.suggested, tt.controller)
+			}
+		})
+	}
+}
+
+func TestNewProfileControllerChange(t *testing.T) {
+	f := newNewProfileFixture(t, []padModel{padA, padB}, profileFor(padB, "Profile 1"))
+	f.check(t, "Pad A", "Profile 1")
+
+	// The suggestion follows the controller
+	f.press(t, "input-model-1")
+	f.check(t, "Pad B", "Profile 2")
+
+	// A typed name stays
+	f.nameInput.SetText("mine")
+	f.press(t, "input-model-0")
+	f.check(t, "Pad A", "mine")
+
+	// An empty name gets a suggestion again
+	f.nameInput.SetText(" ")
+	f.press(t, "input-model-1")
+	f.check(t, "Pad B", "Profile 2")
+}
+
+func TestNewProfileErrorKeepsName(t *testing.T) {
+	f := newNewProfileFixture(t, []padModel{padA}, profileFor(padA, "taken"))
+
+	f.nameInput.SetText("taken")
+	f.press(t, "input-newp-create")
+	if f.nameError == "" {
+		t.Error("no error for a name in use")
+	}
+	f.check(t, "Pad A", "taken")
+
+	f.nameInput.SetText("")
+	f.press(t, "input-newp-create")
+	if f.nameError != "Name required" {
+		t.Errorf("error = %q, want Name required", f.nameError)
+	}
+	f.check(t, "Pad A", "")
+
+	// The next new profile starts over
+	f.press(t, "input-newp-cancel")
+	f.press(t, "input-new-profile")
+	f.check(t, "Pad A", "Profile 1")
+}
+
+func TestNewProfileHotPlug(t *testing.T) {
+	f := newNewProfileFixture(t, nil)
+	if f.focus.pending != "input-newp-cancel" || f.FirstNavZone() != "input-newp-actions" {
+		t.Errorf("no controllers: pending %q zone %q, want Cancel and actions", f.focus.pending, f.FirstNavZone())
+	}
+
+	// change sets the connected controllers and holds Update to requesting
+	// one rebuild for them
+	change := func(pads ...padModel) {
+		t.Helper()
+		f.pads = pads
+		before := f.cb.rebuilds
+		f.Update()
+		f.Update()
+		if f.cb.rebuilds != before+1 {
+			t.Fatalf("%d rebuilds for a controller change, want 1", f.cb.rebuilds-before)
+		}
+		f.rebuild()
+		f.Update()
+		if f.cb.rebuilds != before+1 {
+			t.Fatal("rebuild requested with no controller change")
+		}
+	}
+
+	change(padA)
+	f.check(t, "Pad A", "Profile 1")
+	if f.focus.pending != "input-newp-create" || f.FirstNavZone() != "input-models" {
+		t.Errorf("connected: pending %q zone %q, want Create and models", f.focus.pending, f.FirstNavZone())
+	}
+
+	// Another controller leaves the selection and a typed name alone
+	f.nameInput.SetText("mine")
+	change(padA, padB)
+	f.check(t, "Pad A", "mine")
+
+	// Losing the selected one selects what is left
+	change(padB)
+	f.check(t, "Pad B", "mine")
+
+	// The name outlasts having no controller
+	change()
+	if f.focus.pending != "input-newp-cancel" || f.focus.targets["input-newp-create"] != nil {
+		t.Errorf("disconnected: pending %q, want Cancel and no Create", f.focus.pending)
+	}
+	change(padA)
+	f.check(t, "Pad A", "mine")
+}
+
+func TestProfileEditKeepsName(t *testing.T) {
+	f := newNewProfileFixture(t, []padModel{padA}, profileFor(padA, "one"), profileFor(padA, "two"))
+	f.press(t, "input-newp-cancel")
+	id := f.config.Values().Input.Profiles[0].ID
+	edit := "input-profile-" + id + "-edit"
+
+	f.press(t, edit)
+	if got := f.nameInput.GetText(); got != "one" {
+		t.Fatalf("name = %q, want the saved name", got)
+	}
+
+	// A typed name outlasts another change and a rejected Done
+	f.nameInput.SetText("two")
+	f.press(t, "input-reset-pad")
+	if got := f.nameInput.GetText(); got != "two" {
+		t.Errorf("after a change: name = %q, want the typed name", got)
+	}
+	f.press(t, "input-profile-done")
+	if got := f.nameInput.GetText(); got != "two" || f.nameError == "" {
+		t.Errorf("rejected: name = %q error %q, want the typed name and an error", got, f.nameError)
+	}
+
+	// Leaving drops it
+	f.HandleBack()
+	f.rebuild()
+	f.press(t, edit)
+	if got := f.nameInput.GetText(); got != "one" {
+		t.Errorf("reopened: name = %q, want the saved name", got)
+	}
+}
+
 func TestCreateProfileSticksDefault(t *testing.T) {
 	useTempDataDir(t)
 
