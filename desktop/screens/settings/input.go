@@ -205,10 +205,14 @@ func (s *InputSection) updateModels() {
 	if slices.Equal(models, s.models) {
 		return
 	}
-	// Create comes and goes with the first controller, and a controller row
-	// that goes away can hold the focus
-	if s.view == inputViewNewProfile && (len(s.models) == 0 || len(models) < len(s.models)) {
-		s.focus.SetPendingFocus(newProfileFocusKey(models))
+	// The name field and Create come and go with the first controller, and
+	// a controller row that goes away can hold the focus
+	if s.view == inputViewNewProfile {
+		shown := len(s.models) > 0 && len(models) > 0
+		typing := s.nameInput != nil && s.nameInput.IsFocused()
+		if !shown || len(models) < len(s.models) && !typing {
+			s.focus.SetPendingFocus(newProfileFocusKey(models))
+		}
 	}
 	// Recorded here so the change requests one rebuild even while another
 	// settings section is shown and this one is not built
@@ -432,9 +436,15 @@ func (s *InputSection) buildActionRow(focus types.FocusManager, actions ...actio
 	return widgets.ActionRow(buttons...)
 }
 
+// nameFieldKey is the focus key of the profile name field, and the name of
+// the navigation zone that holds it.
+const nameFieldKey = "input-name"
+
 // buildNameRow creates the profile name entry row. The field starts with
-// initial when the view opens and keeps its text when the view is rebuilt.
-func (s *InputSection) buildNameRow(initial string) *widget.Container {
+// initial when the view opens and keeps its text and focus when the view is
+// rebuilt. The view links the field's zone to its others, so navigation can
+// leave the field.
+func (s *InputSection) buildNameRow(focus types.FocusManager, initial string) *widget.Container {
 	text := initial
 	if s.nameInput != nil {
 		text = s.nameInput.GetText()
@@ -466,6 +476,8 @@ func (s *InputSection) buildNameRow(initial string) *widget.Container {
 		s.nameInput.SetText(text)
 	}
 	row.AddChild(s.nameInput)
+	focus.RegisterFocusWidget(nameFieldKey, s.nameInput)
+	focus.RegisterNavZone(nameFieldKey, types.NavZoneVertical, []string{nameFieldKey}, 0)
 
 	return row
 }

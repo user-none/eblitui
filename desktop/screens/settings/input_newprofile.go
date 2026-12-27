@@ -93,7 +93,7 @@ func (s *InputSection) buildNewProfileView(focus types.FocusManager, section *wi
 		}
 		focus.RegisterNavZone("input-models", types.NavZoneVertical, modelKeys, 0)
 
-		section.AddChild(s.buildNameRow(s.suggestedName))
+		section.AddChild(s.buildNameRow(focus, s.suggestedName))
 	}
 
 	if s.nameError != "" {
@@ -119,7 +119,7 @@ func (s *InputSection) buildNewProfileView(focus types.FocusManager, section *wi
 	}
 	focus.RegisterNavZone("input-newp-actions", types.NavZoneHorizontal, actionKeys, 0)
 	if len(models) > 0 {
-		types.ChainZones(focus, []string{"input-models", "input-newp-actions"})
+		types.ChainZones(focus, []string{"input-models", nameFieldKey, "input-newp-actions"})
 	}
 }
 

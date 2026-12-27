@@ -31,7 +31,7 @@ func (s *InputSection) buildProfileView(focus types.FocusManager, section *widge
 	}
 
 	section.AddChild(widgets.SectionHeader("Edit Profile: " + profileDisplay(prof)))
-	section.AddChild(s.buildNameRow(prof.Name))
+	section.AddChild(s.buildNameRow(focus, prof.Name))
 	if s.nameError != "" {
 		section.AddChild(widget.NewText(
 			widget.TextOpts.Text(s.nameError, style.FontFace(), style.Accent),
@@ -80,11 +80,12 @@ func (s *InputSection) buildProfileView(focus types.FocusManager, section *widge
 	}
 	focus.RegisterNavZone("input-pad-bindings", types.NavZoneVertical, bindingKeys, 0)
 	focus.RegisterNavZone("input-profile-actions", types.NavZoneHorizontal, []string{"input-reset-pad", "input-profile-done"}, 0)
-	types.ChainZones(focus, s.profileNavZones())
+	types.ChainZones(focus, append([]string{nameFieldKey}, s.profileNavZones()...))
 }
 
-// profileNavZones returns the profile editor's content zones in screen
-// order. The Sticks row is shown only for a core with analog sticks.
+// profileNavZones returns the profile editor's content zones below the name
+// field, in screen order. The field is not one of them because it uses Left
+// itself. The Sticks row is shown only for a core with analog sticks.
 func (s *InputSection) profileNavZones() []string {
 	zones := []string{"input-profile-rumble"}
 	if s.systemInfo.Analog.Sticks > 0 {

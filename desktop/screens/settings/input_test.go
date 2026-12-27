@@ -393,6 +393,33 @@ func TestNewProfileHotPlug(t *testing.T) {
 	f.check(t, "Pad A", "mine")
 }
 
+// TestNewProfileHotPlugWhileTyping holds a controller change to leaving the
+// focus on the name field while it is in use, unless the field goes away.
+func TestNewProfileHotPlugWhileTyping(t *testing.T) {
+	f := newNewProfileFixture(t, []padModel{padA})
+	change := func(pads ...padModel) string {
+		if f.focus.targets[nameFieldKey] != widget.Focuser(f.nameInput) {
+			t.Fatal("name field is not registered for focus restoration")
+		}
+		f.nameInput.Focus(true)
+		f.focus.pending = ""
+		f.pads = pads
+		f.Update()
+		f.rebuild()
+		return f.focus.pending
+	}
+
+	if got := change(padA, padB); got != "" {
+		t.Errorf("connected: pending focus = %q, want none", got)
+	}
+	if got := change(padB); got != "" {
+		t.Errorf("disconnected: pending focus = %q, want none", got)
+	}
+	if got := change(); got != "input-newp-cancel" {
+		t.Errorf("none left: pending focus = %q, want Cancel", got)
+	}
+}
+
 func TestProfileEditKeepsName(t *testing.T) {
 	f := newNewProfileFixture(t, []padModel{padA}, profileFor(padA, "one"), profileFor(padA, "two"))
 	f.press(t, "input-newp-cancel")
