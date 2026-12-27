@@ -53,28 +53,31 @@ func NewFramebufferRenderer(par float64) *FramebufferRenderer {
 }
 
 // DrawFramebuffer renders pixel data to the screen with PAR-corrected
-// aspect ratio scaling. It returns the picture's placement in screen, zero
+// aspect ratio scaling. changed is false when the frame is the one last
+// given to the renderer. It returns the picture's placement in screen, zero
 // when nothing was drawn.
-func (r *FramebufferRenderer) DrawFramebuffer(screen *ebiten.Image, pixels []byte, stride, activeHeight int) shader.Picture {
+func (r *FramebufferRenderer) DrawFramebuffer(screen *ebiten.Image, pixels []byte, stride, activeHeight int, changed bool) shader.Picture {
 	var p shader.Picture
-	if img := r.frameImage(pixels, stride, activeHeight); img != nil {
+	if img := r.frameImage(pixels, stride, activeHeight, changed); img != nil {
 		p.Left, p.Top, p.Width, p.Height = display.DrawScaled(screen, img, r.aspectRatioMode, r.par)
 	}
 	return p
 }
 
 // GetFramebufferImage returns pixel data as an ebiten.Image at native
-// resolution. Used for shader processing.
-func (r *FramebufferRenderer) GetFramebufferImage(pixels []byte, stride, activeHeight int) *ebiten.Image {
-	return r.frameImage(pixels, stride, activeHeight)
+// resolution. Used for shader processing, which must not draw to the image:
+// it is returned again while the frame is unchanged.
+func (r *FramebufferRenderer) GetFramebufferImage(pixels []byte, stride, activeHeight int, changed bool) *ebiten.Image {
+	return r.frameImage(pixels, stride, activeHeight, changed)
 }
 
 // frameImage writes the frame to the offscreen image and returns it, or
-// nil for an empty frame or one with too few pixels. A frame wider or
-// taller than the maximum image size cannot be held in an image, so it is
-// downscaled to fit first; the picture keeps its aspect ratio since both
-// sides are scaled by the same factor.
-func (r *FramebufferRenderer) frameImage(pixels []byte, stride, activeHeight int) *ebiten.Image {
+// nil for an empty frame or one with too few pixels. When the frame has not
+// changed the image already holds it and is returned as it is. A frame
+// wider or taller than the maximum image size cannot be held in an image,
+// so it is downscaled to fit first; the picture keeps its aspect ratio
+// since both sides are scaled by the same factor.
+func (r *FramebufferRenderer) frameImage(pixels []byte, stride, activeHeight int, changed bool) *ebiten.Image {
 	if activeHeight == 0 || stride == 0 {
 		return nil
 	}
@@ -82,6 +85,9 @@ func (r *FramebufferRenderer) frameImage(pixels []byte, stride, activeHeight int
 	requiredLen := stride * activeHeight
 	if len(pixels) < requiredLen {
 		return nil
+	}
+	if !changed && r.offscreen != nil {
+		return r.offscreen
 	}
 	pixels = pixels[:requiredLen]
 

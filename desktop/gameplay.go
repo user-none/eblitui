@@ -1059,12 +1059,12 @@ func (gm *GameplayManager) Draw(screen *ebiten.Image) shader.Picture {
 		return shader.Picture{}
 	}
 
-	pixels, stride, height, par := gm.sharedFramebuffer.Read()
+	pixels, stride, height, par, changed := gm.sharedFramebuffer.Read()
 	if height == 0 {
 		return shader.Picture{}
 	}
 	gm.renderer.SetPAR(par)
-	return gm.renderer.DrawFramebuffer(screen, pixels, stride, height)
+	return gm.renderer.DrawFramebuffer(screen, pixels, stride, height, changed)
 }
 
 // DrawFramebuffer returns the native-resolution framebuffer and the pixel
@@ -1074,11 +1074,11 @@ func (gm *GameplayManager) DrawFramebuffer() (*ebiten.Image, float64) {
 	if gm.emulator == nil || gm.sharedFramebuffer == nil || gm.renderer == nil {
 		return nil, 0
 	}
-	pixels, stride, height, par := gm.sharedFramebuffer.Read()
+	pixels, stride, height, par, changed := gm.sharedFramebuffer.Read()
 	if height == 0 {
 		return nil, 0
 	}
-	return gm.renderer.GetFramebufferImage(pixels, stride, height), par
+	return gm.renderer.GetFramebufferImage(pixels, stride, height, changed), par
 }
 
 // DrawPauseMenu draws the pause menu overlay

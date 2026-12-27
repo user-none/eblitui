@@ -42,16 +42,25 @@ func (si *SharedInput) Read() ([maxPlayers]uint32, [maxPlayers]coreif.AnalogStat
 	return buttons, analog
 }
 
-// SharedFramebuffer holds pixel data written by the emulation goroutine
-// and read by Ebiten's Draw() method. Uses separate write and read buffers
-// so the emu goroutine can write new data while Draw uses the read copy.
-type SharedFramebuffer struct {
-	mu           sync.Mutex
-	writePixels  []byte // Written by emu goroutine under lock
-	readPixels   []byte // Snapshot copied on Read for safe external use
+// sharedFrame is one frame and the values delivered with it.
+type sharedFrame struct {
+	pixels       []byte
 	stride       int
 	activeHeight int
-	par          float64 // Pixel aspect ratio for the current frame
+	par          float64 // Pixel aspect ratio of the frame
+}
+
+// SharedFramebuffer passes frames from the emulation goroutine to Ebiten's
+// Draw() method. It holds three frames and exchanges them by swapping, so
+// pixels are never copied under the lock and neither side waits for the
+// other's copy. There is one writer and one reader at a time.
+type SharedFramebuffer struct {
+	write sharedFrame // used only by Update
+	read  sharedFrame // used only by Read and its caller
+
+	mu    sync.Mutex
+	ready sharedFrame // latest published frame while fresh is set, otherwise free for Update
+	fresh bool        // ready has not been read
 }
 
 // NewSharedFramebuffer creates a framebuffer pre-allocated for the
@@ -61,55 +70,48 @@ type SharedFramebuffer struct {
 func NewSharedFramebuffer(width, height int) *SharedFramebuffer {
 	size := width * height * 4
 	return &SharedFramebuffer{
-		writePixels: make([]byte, size),
-		readPixels:  make([]byte, size),
+		write: sharedFrame{pixels: make([]byte, size)},
+		read:  sharedFrame{pixels: make([]byte, size)},
+		ready: sharedFrame{pixels: make([]byte, size)},
 	}
 }
 
-// Update copies framebuffer data from the emulation goroutine, or from
-// the Ebiten thread while the emulation goroutine is paused (a state
-// load, a rewind step). A frame larger than the write buffer, such as
-// a core rendering above its native resolution or a loaded state in a
-// larger video mode, grows the write buffer to hold it.
+// Update copies a frame from the core and publishes it, replacing a
+// published frame that was not read. It is called from the emulation
+// goroutine, or from the Ebiten thread while the emulation goroutine is
+// paused (a state load, a rewind step), so never from both at once. A
+// frame larger than the write buffer, such as a core rendering above its
+// native resolution or a loaded state in a larger video mode, grows the
+// buffer to hold it.
 func (sf *SharedFramebuffer) Update(pixels []byte, stride, activeHeight int, par float64) {
+	n := min(stride*activeHeight, len(pixels))
+	f := &sf.write
+	if n > cap(f.pixels) {
+		f.pixels = make([]byte, n)
+	}
+	f.pixels = f.pixels[:n]
+	copy(f.pixels, pixels)
+	f.stride, f.activeHeight, f.par = stride, activeHeight, par
+
 	sf.mu.Lock()
-	n := stride * activeHeight
-	if n > len(pixels) {
-		n = len(pixels)
-	}
-	if n > len(sf.writePixels) {
-		sf.writePixels = make([]byte, n)
-	}
-	copy(sf.writePixels[:n], pixels[:n])
-	sf.stride = stride
-	sf.activeHeight = activeHeight
-	sf.par = par
+	sf.write, sf.ready = sf.ready, sf.write
+	sf.fresh = true
 	sf.mu.Unlock()
 }
 
-// Read returns a snapshot of the current framebuffer state.
-// Copies the write buffer into the read buffer under the lock,
-// then returns the read buffer which is safe to use without holding the lock.
-// The read buffer grows to the write buffer's size, so the returned
-// pixels hold the whole frame whenever Update was given all of it.
-func (sf *SharedFramebuffer) Read() (pixels []byte, stride, activeHeight int, par float64) {
+// Read returns the latest published frame, and whether it is new since the
+// last call. The pixels are valid until the next call. Before the first
+// frame the dimensions are 0.
+func (sf *SharedFramebuffer) Read() (pixels []byte, stride, activeHeight int, par float64, changed bool) {
 	sf.mu.Lock()
-	stride = sf.stride
-	activeHeight = sf.activeHeight
-	par = sf.par
-	if len(sf.readPixels) < len(sf.writePixels) {
-		sf.readPixels = make([]byte, len(sf.writePixels))
+	changed = sf.fresh
+	if changed {
+		sf.read, sf.ready = sf.ready, sf.read
+		sf.fresh = false
 	}
-	n := stride * activeHeight
-	if n > len(sf.writePixels) {
-		n = len(sf.writePixels)
-	}
-	if n > 0 {
-		copy(sf.readPixels[:n], sf.writePixels[:n])
-	}
-	pixels = sf.readPixels
 	sf.mu.Unlock()
-	return
+	f := &sf.read
+	return f.pixels, f.stride, f.activeHeight, f.par, changed
 }
 
 // EmuControl manages pause/resume/stop coordination between the Ebiten

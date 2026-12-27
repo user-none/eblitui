@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
@@ -59,8 +60,11 @@ func TestSharedFramebuffer_UpdateAndRead(t *testing.T) {
 
 	sf.Update(pixels, stride, height, 1.25)
 
-	readPixels, readStride, readHeight, readPAR := sf.Read()
+	readPixels, readStride, readHeight, readPAR, changed := sf.Read()
 
+	if !changed {
+		t.Fatal("first read of a frame should report it as changed")
+	}
 	if readStride != stride {
 		t.Fatalf("stride mismatch: expected %d, got %d", stride, readStride)
 	}
@@ -93,7 +97,7 @@ func testFrame(width, height, seed int) (pixels []byte, stride int) {
 // checkFrame fails unless Read returns the frame whole.
 func checkFrame(t *testing.T, sf *SharedFramebuffer, want []byte, stride, height int) {
 	t.Helper()
-	got, gotStride, gotHeight, _ := sf.Read()
+	got, gotStride, gotHeight, _, _ := sf.Read()
 	if gotStride != stride || gotHeight != height {
 		t.Fatalf("stride %d height %d, want %d and %d", gotStride, gotHeight, stride, height)
 	}
@@ -129,7 +133,7 @@ func TestSharedFramebuffer_LargerFrameBetweenFrames(t *testing.T) {
 	sf := NewSharedFramebuffer(704, 512)
 	small, smallStride := testFrame(352, 240, 1)
 	sf.Update(small, smallStride, 240, 1.0)
-	held, _, _, _ := sf.Read()
+	held, _, _, _, _ := sf.Read()
 	snapshot := append([]byte(nil), held[:smallStride*240]...)
 	large, largeStride := testFrame(1408, 1024, 5)
 	sf.Update(large, largeStride, 1024, 1.0)
@@ -138,6 +142,96 @@ func TestSharedFramebuffer_LargerFrameBetweenFrames(t *testing.T) {
 		if held[i] != snapshot[i] {
 			t.Fatalf("held snapshot byte %d changed to %d, was %d", i, held[i], snapshot[i])
 		}
+	}
+}
+
+// TestSharedFramebuffer_Changed holds Read to reporting a change once per
+// published frame, and to returning the same frame until the next one.
+func TestSharedFramebuffer_Changed(t *testing.T) {
+	sf := NewSharedFramebuffer(8, 8)
+	if _, _, height, _, changed := sf.Read(); changed || height != 0 {
+		t.Fatalf("before a frame: changed %v height %d, want false and 0", changed, height)
+	}
+
+	frame, stride := testFrame(8, 8, 1)
+	sf.Update(frame, stride, 8, 1.5)
+	for i, want := range []bool{true, false, false} {
+		got, gotStride, gotHeight, gotPAR, changed := sf.Read()
+		if changed != want {
+			t.Fatalf("read %d: changed %v, want %v", i, changed, want)
+		}
+		if gotStride != stride || gotHeight != 8 || gotPAR != 1.5 || !bytes.Equal(got, frame) {
+			t.Fatalf("read %d did not return the published frame", i)
+		}
+	}
+}
+
+// TestSharedFramebuffer_LatestFrame holds Read to returning the newest of
+// several frames published since the last read, and the frame being read to
+// being left alone by them.
+func TestSharedFramebuffer_LatestFrame(t *testing.T) {
+	sf := NewSharedFramebuffer(8, 8)
+	first, stride := testFrame(8, 8, 1)
+	sf.Update(first, stride, 8, 1.0)
+	held, _, _, _, _ := sf.Read()
+
+	var last []byte
+	for seed := 2; seed <= 6; seed++ {
+		last, _ = testFrame(8, 8, seed)
+		sf.Update(last, stride, 8, 1.0)
+		if !bytes.Equal(held, first) {
+			t.Fatalf("frame being read was changed by update %d", seed)
+		}
+	}
+	checkFrame(t, sf, last, stride, 8)
+	if _, _, _, _, changed := sf.Read(); changed {
+		t.Fatal("frames replaced before a read should not be reported later")
+	}
+}
+
+// TestSharedFramebuffer_Concurrent publishes frames of varying size on one
+// goroutine while another reads, and holds every read to a whole frame with
+// its own dimensions and pixel aspect ratio, in the order published.
+func TestSharedFramebuffer_Concurrent(t *testing.T) {
+	const frames = 2000
+	sf := NewSharedFramebuffer(8, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 1; i <= frames; i++ {
+			width, height := 8+i%5, 8+i%3
+			sf.Update(bytes.Repeat([]byte{byte(i)}, width*4*height), width*4, height, float64(i))
+		}
+	}()
+
+	last := 0
+	check := func() {
+		pixels, stride, height, par, changed := sf.Read()
+		i := int(par)
+		if changed != (i != last) || i < last {
+			t.Fatalf("read frame %d after %d with changed %v", i, last, changed)
+		}
+		last = i
+		if i == 0 {
+			return
+		}
+		if stride != (8+i%5)*4 || height != 8+i%3 || len(pixels) != stride*height {
+			t.Fatalf("frame %d: stride %d height %d len %d", i, stride, height, len(pixels))
+		}
+		if bytes.Count(pixels, []byte{byte(i)}) != len(pixels) {
+			t.Fatalf("frame %d holds pixels of another frame", i)
+		}
+	}
+	for running := true; running; {
+		select {
+		case <-done:
+			running = false
+		default:
+		}
+		check()
+	}
+	if last != frames {
+		t.Fatalf("last frame read %d, want %d", last, frames)
 	}
 }
 

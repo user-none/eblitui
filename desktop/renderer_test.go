@@ -8,6 +8,39 @@ import (
 	"testing"
 )
 
+func TestFrameImageUnchanged(t *testing.T) {
+	r := NewFramebufferRenderer(1.0)
+	defer r.Release()
+	pixels := make([]byte, 8*4*8)
+
+	// With no image yet the frame is written even when it is not new
+	img := r.frameImage(pixels, 8*4, 8, false)
+	if img == nil {
+		t.Fatal("no image for a frame that was never written")
+	}
+
+	// An unchanged frame leaves the image alone. The dimensions passed
+	// differ from the image's to show that it is not written.
+	if got := r.frameImage(pixels, 4*4, 4, false); got != img || got.Bounds().Dx() != 8 {
+		t.Error("unchanged frame did not reuse the image")
+	}
+
+	// A new frame of another size replaces it
+	if got := r.frameImage(pixels, 4*4, 4, true); got == nil || got.Bounds().Dx() != 4 || got.Bounds().Dy() != 4 {
+		t.Error("new frame did not replace the image")
+	}
+
+	// Frames that cannot be shown give no image, new or not
+	for _, changed := range []bool{true, false} {
+		if r.frameImage(nil, 0, 0, changed) != nil {
+			t.Errorf("changed %v: image for an empty frame", changed)
+		}
+		if r.frameImage(pixels[:8], 8*4, 8, changed) != nil {
+			t.Errorf("changed %v: image for a frame with too few pixels", changed)
+		}
+	}
+}
+
 func TestDownscaleFactor(t *testing.T) {
 	tests := []struct {
 		name                   string
