@@ -98,7 +98,7 @@ func (s *InputSection) buildNewProfileView(focus types.FocusManager, section *wi
 
 	if s.nameError != "" {
 		section.AddChild(widget.NewText(
-			widget.TextOpts.Text(s.nameError, style.FontFace(), style.Accent),
+			widget.TextOpts.Text(s.nameError, style.FontFace(), style.Error),
 		))
 	}
 

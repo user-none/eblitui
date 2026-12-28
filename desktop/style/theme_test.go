@@ -1,6 +1,8 @@
 package style
 
 import (
+	"image/color"
+	"math"
 	"testing"
 
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
@@ -119,6 +121,12 @@ func TestApplyTheme(t *testing.T) {
 	if Accent != ThemeDark.Accent {
 		t.Errorf("Accent not updated after ApplyTheme")
 	}
+	if Warning != ThemeDark.Warning {
+		t.Errorf("Warning not updated after ApplyTheme")
+	}
+	if Error != ThemeDark.Error {
+		t.Errorf("Error not updated after ApplyTheme")
+	}
 	if Border != ThemeDark.Border {
 		t.Errorf("Border not updated after ApplyTheme")
 	}
@@ -189,6 +197,47 @@ func TestAvailableThemesNoDuplicates(t *testing.T) {
 	}
 }
 
+// contrast returns the WCAG contrast ratio of two opaque colors
+func contrast(a, b color.NRGBA) float64 {
+	luminance := func(c color.NRGBA) float64 {
+		linear := func(v uint8) float64 {
+			x := float64(v) / 255
+			if x <= 0.04045 {
+				return x / 12.92
+			}
+			return math.Pow((x+0.055)/1.055, 2.4)
+		}
+		return 0.2126*linear(c.R) + 0.7152*linear(c.G) + 0.0722*linear(c.B)
+	}
+	la, lb := luminance(a), luminance(b)
+	return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+}
+
+// TestThemeWarningAndError checks that warnings and errors look different
+// from headings, other text and each other, and are readable on rows and
+// on the page
+func TestThemeWarningAndError(t *testing.T) {
+	for _, theme := range AvailableThemes {
+		minimum := 4.5
+		if theme.Name == ThemeHighContrast.Name {
+			minimum = 7
+		}
+		if theme.Warning == theme.Error {
+			t.Errorf("%s: Warning and Error are the same color", theme.Name)
+		}
+		for name, c := range map[string]color.NRGBA{"Warning": theme.Warning, "Error": theme.Error} {
+			if c == theme.Accent || c == theme.Text || c == theme.TextSecondary {
+				t.Errorf("%s: %s is the color of other text", theme.Name, name)
+			}
+			for ground, g := range map[string]color.NRGBA{"Surface": theme.Surface, "Background": theme.Background} {
+				if got := contrast(c, g); got < minimum {
+					t.Errorf("%s: %s on %s has contrast %.1f, want at least %.1f", theme.Name, name, ground, got, minimum)
+				}
+			}
+		}
+	}
+}
+
 func TestThemeColorsNonZeroAlpha(t *testing.T) {
 	// All theme colors should have full alpha (0xff) to be visible
 	for _, theme := range AvailableThemes {
@@ -201,6 +250,8 @@ func TestThemeColorsNonZeroAlpha(t *testing.T) {
 				"Text":              theme.Text.A,
 				"TextSecondary":     theme.TextSecondary.A,
 				"Accent":            theme.Accent.A,
+				"Warning":           theme.Warning.A,
+				"Error":             theme.Error.A,
 				"Border":            theme.Border.A,
 				"Black":             theme.Black.A,
 				"DimOverlay":        theme.DimOverlay.A,

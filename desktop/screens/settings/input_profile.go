@@ -34,7 +34,7 @@ func (s *InputSection) buildProfileView(focus types.FocusManager, section *widge
 	section.AddChild(s.buildNameRow(focus, prof.Name))
 	if s.nameError != "" {
 		section.AddChild(widget.NewText(
-			widget.TextOpts.Text(s.nameError, style.FontFace(), style.Accent),
+			widget.TextOpts.Text(s.nameError, style.FontFace(), style.Error),
 		))
 	}
 	section.AddChild(s.buildProfileRumbleRow(focus, prof))

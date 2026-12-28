@@ -439,7 +439,7 @@ func (o *OverviewSection) Build(focus types.FocusManager) *widget.Container {
 			),
 		)
 		warningLabel := widget.NewText(
-			widget.TextOpts.Text(warning, style.FontFace(), style.Accent),
+			widget.TextOpts.Text(warning, style.FontFace(), style.Warning),
 		)
 		warningRow.AddChild(warningLabel)
 		metadataContainer.AddChild(warningRow)

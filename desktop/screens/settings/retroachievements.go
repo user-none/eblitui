@@ -368,7 +368,7 @@ func (r *RetroAchievementsSection) buildLoginSection(focus types.FocusManager) *
 	// Error message (if any)
 	if errorMessage != "" {
 		errorText := widget.NewText(
-			widget.TextOpts.Text(errorMessage, style.FontFace(), style.Accent),
+			widget.TextOpts.Text(errorMessage, style.FontFace(), style.Error),
 		)
 		section.AddChild(errorText)
 	}
