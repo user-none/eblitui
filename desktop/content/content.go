@@ -224,11 +224,14 @@ type GameCheat struct {
 }
 
 // GameCheats holds the cheats for one game, named by its game key.
-// MasterCodes are the codes a cheat cartridge needs to hook the game and
-// Sets the cheats, each with the builds it applies to.
+// MasterCodes are the codes a cheat cartridge needs to hook the game,
+// Sets the device cheats, and Buttons and Passwords the button codes and
+// passwords the game itself accepts, each with the builds it applies to.
 type GameCheats struct {
-	MasterCodes []MasterCode `json:"master_codes,omitempty"`
-	Sets        []CheatSet   `json:"sets"`
+	MasterCodes []MasterCode  `json:"master_codes,omitempty"`
+	Sets        []CheatSet    `json:"sets"`
+	Buttons     []ButtonSet   `json:"buttons,omitempty"`
+	Passwords   []PasswordSet `json:"passwords,omitempty"`
 }
 
 // CheatFilter picks the builds of a game an entry applies to. A build
@@ -257,4 +260,48 @@ type CheatSet struct {
 	Notes        string      `json:"notes,omitempty"`
 	GameGenie    []GameCheat `json:"game_genie,omitempty"`
 	ActionReplay []GameCheat `json:"action_replay,omitempty"`
+}
+
+// ButtonSet is a group of button codes for the same builds.
+type ButtonSet struct {
+	CheatFilter
+	Codes []ButtonCode `json:"codes"`
+}
+
+// PasswordSet is a group of password lists for the same builds.
+type PasswordSet struct {
+	CheatFilter
+	Lists []PasswordList `json:"lists"`
+}
+
+// EntryText describes a button code or a password list. Where is the
+// screen or moment it is entered at, Effect what it does, Note a
+// condition or further step, and Warning a harmful effect, such as
+// erasing saved games. All but Name can be empty.
+type EntryText struct {
+	Name    string `json:"name"`
+	Where   string `json:"where,omitempty"`
+	Effect  string `json:"effect,omitempty"`
+	Note    string `json:"note,omitempty"`
+	Warning string `json:"warning,omitempty"`
+}
+
+// ButtonCode is a button code. Input is what to press, such as
+// "Up, Down, Left, Right".
+type ButtonCode struct {
+	EntryText
+	Input string `json:"input"`
+}
+
+// PasswordList is a list of passwords entered at the same place, in the
+// order they are shown.
+type PasswordList struct {
+	EntryText
+	Rows []PasswordRow `json:"rows"`
+}
+
+// PasswordRow is one password and what it does.
+type PasswordRow struct {
+	Password string `json:"password"`
+	Effect   string `json:"effect,omitempty"`
 }

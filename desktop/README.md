@@ -266,6 +266,14 @@ Duplicate codes are rejected, and a custom cheat whose code no longer
 parses, or that needs ROM access the core does not have, shows why in
 place of its code.
 
+A cheat file can also hold what the game itself accepts: button codes in
+`buttons` (`content.ButtonSet`) and passwords in `passwords`
+(`content.PasswordSet`). They are shown for the player to enter by hand;
+nothing applies them. Each set lists the builds it is for, with the same
+ID and CRC-32 filter as the database cheats. When the selected file has
+any, the Cheats page gets tabs: Cheat Codes, the cheats above, and Button
+Codes and Passwords for those that have entries.
+
 Cheat support is available when the core implements `coreif.Memory` and
 the emulator's `CheatFormat` names a system the `cheats` package knows:
 

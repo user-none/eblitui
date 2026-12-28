@@ -36,6 +36,7 @@ func (n *navRecorder) SetPendingFocus(string)                                   
 func (n *navRecorder) SetScrollContainer(*widgets.ScrollView)                        {}
 func (n *navRecorder) SaveScrollPosition()                                           {}
 func (n *navRecorder) RestoreScrollPosition()                                        {}
+func (n *navRecorder) ResetScrollPosition()                                          {}
 func (n *navRecorder) RegisterScrollBar(string, *widgets.ScrollView, *widget.Slider) {}
 func (n *navRecorder) RegisterNavZone(name, _ string, keys []string, _ int) {
 	n.zones[name] = keys

@@ -88,7 +88,7 @@ func (ss *sidebarSections) buildSidebar(b *BaseScreen, minWidth int, rebuild fun
 		key := sec.focusKey
 		btn := sidebar.AddButton(sec.label, ss.selected == idx, func() {
 			if ss.selected != idx {
-				b.resetScroll()
+				b.ResetScrollPosition()
 			}
 			ss.selected = idx
 			b.SetPendingFocus(key)

@@ -118,7 +118,7 @@ func (s *DetailScreen) SetGame(gameID string) {
 
 	// A different game starts on Overview at the top
 	s.pages.selected = 0
-	s.resetScroll()
+	s.ResetScrollPosition()
 
 	// The Cheats and Settings pages edit the same settings file, so they
 	// share one copy and neither saves over the other's changes

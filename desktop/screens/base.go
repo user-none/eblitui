@@ -81,9 +81,10 @@ func (b *BaseScreen) SaveScrollPosition() {
 	}
 }
 
-// resetScroll starts the next build at the top. The scroll container is
-// dropped so the save before that rebuild keeps nothing of its offset.
-func (b *BaseScreen) resetScroll() {
+// ResetScrollPosition starts the next build at the top. The scroll
+// container is dropped so the save before that rebuild keeps nothing of
+// its offset.
+func (b *BaseScreen) ResetScrollPosition() {
 	b.scrollContainer = nil
 	b.scrollTop = 0
 }
@@ -205,18 +206,23 @@ func (b *BaseScreen) pageScrollBar() *scrollBar {
 	return nil
 }
 
-// leaveScrollBar returns where a move off scroll bar sb goes. Left goes
-// into the view (see enterScrollView), or back to where the bar was
-// entered from when nothing in the view is visible. Every other move goes
-// to the nearest target outside the view that lies wholly past the bar's
-// edge in the direction. The edge, not the center, decides, since the bar
-// runs the height of the view.
-func (b *BaseScreen) leaveScrollBar(sb *scrollBar, direction int) widget.Focuser {
+// leaveScrollBar returns where a move off scroll bar sb, registered under
+// key, goes. Left goes into the view (see enterScrollView), or back to
+// where the bar was entered from when nothing in the view is visible.
+// Every other move follows the transition of the bar's zone, when a page
+// gave it one, and otherwise goes to the nearest target outside the view
+// that lies wholly past the bar's edge in the direction. The edge, not the
+// center, decides, since the bar runs the height of the view.
+func (b *BaseScreen) leaveScrollBar(sb *scrollBar, key string, direction int) widget.Focuser {
 	if direction == types.DirLeft {
 		if t := b.enterScrollView(sb); t != nil {
 			return t
 		}
 		if t := b.target(b.scrollReturn); t != nil && t.GetWidget() != sb.bar.GetWidget() {
+			return t
+		}
+	} else if zone, ok := b.buttonToZone[key]; ok {
+		if t := b.handleZoneTransition(zone, 0, b.navZones[zone], direction); t != nil {
 			return t
 		}
 	}
@@ -376,7 +382,7 @@ func (b *BaseScreen) FindFocusInDirection(current widget.Focuser, direction int)
 	}
 
 	if sb := b.scrollBarOf(current); sb != nil {
-		return b.leaveScrollBar(sb, direction)
+		return b.leaveScrollBar(sb, currentKey, direction)
 	}
 
 	// If zones are defined, use zone-based navigation

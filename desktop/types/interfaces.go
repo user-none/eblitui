@@ -134,6 +134,8 @@ type FocusManager interface {
 	SetScrollContainer(sc *widgets.ScrollView)
 	SaveScrollPosition()
 	RestoreScrollPosition()
+	// ResetScrollPosition starts the next build at the top
+	ResetScrollPosition()
 	// RegisterScrollBar registers a scroll view's slider as a navigation
 	// target that Up and Down scroll
 	RegisterScrollBar(key string, view *widgets.ScrollView, bar *widget.Slider)

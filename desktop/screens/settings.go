@@ -297,7 +297,7 @@ func (s *SettingsScreen) SelectSection(focusKey string) {
 	prev := s.selected
 	if s.selectKey(focusKey) {
 		if s.selected != prev {
-			s.resetScroll()
+			s.ResetScrollPosition()
 		}
 		s.SetPendingFocus(focusKey)
 	}
