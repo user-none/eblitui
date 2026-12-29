@@ -478,6 +478,13 @@ func (m *Manager) Idle() {
 	m.client.Idle()
 }
 
+// Reset restarts the tracking of the loaded game's achievements after the
+// console was reset. Unlocked achievements stay unlocked. It does nothing
+// when no game is loaded.
+func (m *Manager) Reset() {
+	m.client.Reset()
+}
+
 // UnloadGame unloads the current game
 func (m *Manager) UnloadGame() {
 	m.mu.Lock()

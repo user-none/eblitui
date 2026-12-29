@@ -4,8 +4,47 @@ import (
 	"testing"
 
 	"github.com/user-none/eblitui/coreif"
+	"github.com/user-none/eblitui/desktop/screens"
 	"github.com/user-none/eblitui/desktop/storage"
 )
+
+// fakeResetter counts the presses of the console's reset button
+type fakeResetter struct{ resets int }
+
+func (f *fakeResetter) Reset() { f.resets++ }
+
+// TestReset checks that a reset reaches the core once, drops the audio
+// queued before it, keeps the rewind states, and resumes the game
+func TestReset(t *testing.T) {
+	core := &fakeResetter{}
+	gm := &GameplayManager{
+		resetter:     core,
+		audioPlayer:  newTestAudioPlayer(60),
+		rewindBuffer: NewRewindBuffer(1, 1, 100),
+		emuControl:   NewEmuControl(),
+	}
+	gm.pauseMenu = NewPauseMenu(screens.PauseActions{}, nil)
+	gm.pauseMenu.Show(screens.PauseTabGame)
+	gm.audioPlayer.QueueSamples(nil)
+	if err := gm.rewindBuffer.Capture(&rewindMockSaveStater{}); err != nil {
+		t.Fatal(err)
+	}
+
+	gm.reset()
+
+	if core.resets != 1 {
+		t.Errorf("the core was reset %d times, want 1", core.resets)
+	}
+	if n := gm.audioPlayer.Buffered(); n != 0 {
+		t.Errorf("%d bytes of audio queued after the reset, want 0", n)
+	}
+	if n := gm.rewindBuffer.Count(); n != 1 {
+		t.Errorf("%d rewind states after the reset, want 1", n)
+	}
+	if gm.pauseMenu.IsVisible() || !gm.resumeInputGuard {
+		t.Errorf("menu open %v and input guard %v, want the game resumed", gm.pauseMenu.IsVisible(), gm.resumeInputGuard)
+	}
+}
 
 func TestResolvePlayerSticks(t *testing.T) {
 	prof := func(sticks string) *storage.ControllerProfile {

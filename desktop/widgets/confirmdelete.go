@@ -7,71 +7,22 @@ import (
 	"github.com/ebitenui/ebitenui/widget"
 )
 
-// ConfirmDelete builds Delete buttons that take two presses. The first
-// press arms the button, which the next build shows as Confirm Delete in
-// the primary style; the second press deletes. Focus leaving the armed
-// button disarms it. At most one delete is armed, named by the key it was
-// built with. The zero value has nothing armed.
+// deleteLabel is the text of an unarmed Delete button
+const deleteLabel = "Delete"
+
+// ConfirmDelete is a ConfirmPress whose buttons are Delete buttons. The
+// zero value has nothing armed.
 type ConfirmDelete struct {
-	armed string
+	ConfirmPress
 }
 
-// pendingFocuser sets the focus target restored after a rebuild
-type pendingFocuser interface {
-	SetPendingFocus(key string)
-}
-
-// Button creates the Delete button for key, which must not be empty and
-// is unique among the buttons sharing d. key is also the button's focus
-// key. Pressing it unarmed arms key, sets focus to it, and calls rebuild;
-// a mouse click does not focus a button, and focus leaving the button is
-// what disarms it. Pressing it armed disarms and calls onConfirm. Focus
-// leaving it while armed disarms and calls rebuild.
+// Button creates the Delete button for key. See ConfirmPress.Button.
 func (d *ConfirmDelete) Button(key string, padding int, focus pendingFocuser, rebuild, onConfirm func()) *widget.Button {
-	onClick := func(*widget.ButtonClickedEventArgs) {
-		if d.armed != key {
-			d.armed = key
-			focus.SetPendingFocus(key)
-			rebuild()
-			return
-		}
-		d.Disarm()
-		onConfirm()
-	}
-	var btn *widget.Button
-	if d.armed == key {
-		btn = PrimaryTextButton(d.Label(key), padding, onClick)
-	} else {
-		btn = TextButton(d.Label(key), padding, onClick)
-	}
-
-	btn.GetWidget().FocusEvent.AddHandler(func(args interface{}) {
-		// A press on a button fires a focus event with no widget, meaning
-		// the press was outside any focusable widget; only this button
-		// losing focus disarms
-		if a, ok := args.(*widget.WidgetFocusEventArgs); !ok || a.Focused || a.Widget != btn || d.armed != key {
-			return
-		}
-		d.Disarm()
-		rebuild()
-	})
-	return btn
+	return d.ConfirmPress.Button(key, deleteLabel, padding, focus, rebuild, onConfirm)
 }
 
 // Label returns the text of key's button: Confirm Delete when armed,
 // otherwise Delete
 func (d *ConfirmDelete) Label(key string) string {
-	if d.armed == key {
-		return "Confirm Delete"
-	}
-	return "Delete"
-}
-
-// Disarm cancels an armed delete, reporting whether there was one
-func (d *ConfirmDelete) Disarm() bool {
-	if d.armed == "" {
-		return false
-	}
-	d.armed = ""
-	return true
+	return d.ConfirmPress.Label(key, deleteLabel)
 }

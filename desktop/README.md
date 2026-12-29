@@ -170,7 +170,9 @@ The app is a state machine that transitions between screens:
 - Analog stick and trigger input for cores that accept it
 - Gamepad rumble/haptic feedback via .erumble rumble files
 - Pause menu, a window over the game with tabs: Game (resume, return to
-  library, exit), Save States, Achievements, and Cheats
+  library, exit, reset), Save States, Achievements, and Cheats
+- Reset presses the console's reset button. It takes a second press to
+  confirm, and is shown for a core that implements `coreif.Resetter`
 - A pause menu tab is shown only when the running game has something for
   it: a core with save states, loaded achievements, and button codes or
   passwords

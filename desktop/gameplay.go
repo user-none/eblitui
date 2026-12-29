@@ -51,6 +51,7 @@ type GameplayManager struct {
 	renderInfo      coreif.RenderInfoProvider  // Detected at launch (may be nil)
 	memoryInspector coreif.Memory              // Detected at launch (may be nil)
 	analogReceiver  coreif.AnalogInputReceiver // Detected at launch (may be nil)
+	resetter        coreif.Resetter            // Detected at launch (may be nil)
 	renderer        *FramebufferRenderer
 	audioPlayer     *AudioPlayer
 	framePacer      *framePacer
@@ -211,6 +212,7 @@ func NewGameplayManager(
 				gm.Resume()
 			}
 		},
+		Reset: gm.reset,
 	}, pauseAchievements)
 
 	return gm
@@ -559,6 +561,7 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 	if _, ok := emu.(coreif.SaveStater); ok {
 		l.pauseGame.SaveSlots = saveSlots
 	}
+	_, l.pauseGame.Reset = emu.(coreif.Resetter)
 
 	// Starting the emulator and loading the game's achievements can be the
 	// longest steps, so each is skipped when the launch is no longer wanted.
@@ -714,6 +717,7 @@ func (gm *GameplayManager) finishLaunch(l *gameLaunch) {
 	gm.renderInfo, _ = emu.(coreif.RenderInfoProvider)
 	gm.memoryInspector, _ = emu.(coreif.Memory)
 	gm.analogReceiver, _ = emu.(coreif.AnalogInputReceiver)
+	gm.resetter, _ = emu.(coreif.Resetter)
 	gm.perfOverlay.Stats().Reset(gm.renderInfo)
 
 	// Resolve each player's stick handling from the assigned profile. This
@@ -1199,6 +1203,7 @@ func (gm *GameplayManager) Exit(saveResume bool) {
 	gm.batterySaver = nil
 	gm.memoryInspector = nil
 	gm.analogReceiver = nil
+	gm.resetter = nil
 	gm.sticks = [maxPlayers]playerSticks{}
 	if gm.renderer != nil {
 		gm.renderer.Release()
@@ -1354,6 +1359,21 @@ func (gm *GameplayManager) loadState() bool {
 	)
 	gm.audioPlayer.ClearQueue()
 	return true
+}
+
+// reset presses the console's reset button from the pause menu, then
+// resumes the game. The core must have one and the emulation goroutine must
+// be paused. The rewind states are kept, so a reset can be rewound.
+func (gm *GameplayManager) reset() {
+	gm.resetter.Reset()
+	if gm.achievementManager != nil {
+		gm.achievementManager.Reset()
+	}
+	if gm.rumbleEngine != nil {
+		gm.rumbleEngine.Reset()
+	}
+	gm.audioPlayer.ClearQueue()
+	gm.Resume()
 }
 
 // triggerAutoSave saves the emulator state to disk.

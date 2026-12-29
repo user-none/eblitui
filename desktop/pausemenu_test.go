@@ -1,9 +1,12 @@
 package desktop
 
 import (
+	goimage "image"
 	"slices"
 	"testing"
 
+	ebitenuiInput "github.com/ebitenui/ebitenui/input"
+	"github.com/ebitenui/ebitenui/widget"
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/user-none/eblitui/desktop/content"
 	"github.com/user-none/eblitui/desktop/screens"
@@ -25,9 +28,10 @@ func newPauseMenuTest() *pauseMenuTest {
 	m.PauseMenu = NewPauseMenu(screens.PauseActions{
 		Resume: do("resume"), Library: do("library"), Exit: do("exit"),
 		Slot: func() int { return m.slot }, SelectSlot: func(slot int) { m.slot = slot },
-		SaveState: do("save"), LoadState: do("load"),
+		SaveState: do("save"), LoadState: do("load"), Reset: do("reset"),
 	}, nil)
 	m.SetGame(screens.PauseGame{
+		Reset:     true,
 		SaveSlots: saveSlots,
 		Buttons:   []content.ButtonCode{{EntryText: content.EntryText{Name: "Code"}, Input: "A"}},
 	})
@@ -76,6 +80,94 @@ func TestPauseMenuActivate(t *testing.T) {
 	}
 	if want := []string{"resume", "library", "exit"}; !slices.Equal(m.did, want) {
 		t.Errorf("actions = %v, want %v", m.did, want)
+	}
+}
+
+// TestPauseMenuReset presses Reset with the gamepad: moving the focus away
+// after the first press cancels it, and two presses in a row reset
+func TestPauseMenuReset(t *testing.T) {
+	down, activate := UINavigation{Direction: types.DirDown}, UINavigation{Activate: true}
+	left, right := UINavigation{Direction: types.DirLeft}, UINavigation{Direction: types.DirRight}
+	m := newPauseMenuTest()
+	m.open(screens.PauseTabGame)
+	for _, nav := range []UINavigation{down, down, right, activate, left, right, activate} {
+		m.step(nav)
+	}
+	if len(m.did) != 0 {
+		t.Fatalf("did %v before two presses in a row", m.did)
+	}
+	m.step(activate)
+	if want := []string{"reset"}; !slices.Equal(m.did, want) {
+		t.Errorf("actions = %v, want %v", m.did, want)
+	}
+}
+
+// fakeMouse is the mouse the UI reads. The left button is down while pressed
+// is set.
+type fakeMouse struct {
+	at            goimage.Point
+	pressed, last bool
+}
+
+func (f *fakeMouse) Update()                    {}
+func (f *fakeMouse) AfterUpdate()               { f.last = f.pressed }
+func (f *fakeMouse) Draw(*ebiten.Image)         {}
+func (f *fakeMouse) AfterDraw(*ebiten.Image)    {}
+func (f *fakeMouse) CursorPosition() (int, int) { return f.at.X, f.at.Y }
+func (f *fakeMouse) MouseButtonPressed(b ebiten.MouseButton) bool {
+	return b == ebiten.MouseButtonLeft && f.pressed
+}
+func (f *fakeMouse) MouseButtonJustPressed(b ebiten.MouseButton) bool {
+	return b == ebiten.MouseButtonLeft && f.pressed && !f.last
+}
+func (f *fakeMouse) MouseButtonJustReleased(b ebiten.MouseButton) bool {
+	return b == ebiten.MouseButtonLeft && !f.pressed && f.last
+}
+func (f *fakeMouse) GetCursorImage(string) *ebiten.Image  { return nil }
+func (f *fakeMouse) GetCursorOffset(string) goimage.Point { return goimage.Point{} }
+
+// TestPauseMenuResetMouse presses Reset with the mouse, held for some
+// frames as a real click is: a click on another button after the first
+// press cancels the reset and still does what that button does, and two
+// clicks on Reset reset
+func TestPauseMenuResetMouse(t *testing.T) {
+	mouse := &fakeMouse{}
+	ebitenuiInput.SetCursorUpdater(mouse)
+	defer ebitenuiInput.SetCursorUpdater(nil)
+
+	m := newPauseMenuTest()
+	m.open(screens.PauseTabGame)
+	middle := func(f widget.Focuser) goimage.Point {
+		r := f.GetWidget().Rect
+		return r.Min.Add(r.Size().Div(2))
+	}
+	first := m.screen.FirstFocus()
+	resume := middle(first)
+	f := first
+	for _, dir := range []int{types.DirDown, types.DirDown, types.DirRight} {
+		f = m.screen.FindFocusInDirection(f, dir)
+	}
+	reset := middle(f)
+	click := func(at goimage.Point) {
+		mouse.at = at
+		for _, pressed := range []bool{false, true, true, true, false, false} {
+			mouse.pressed = pressed
+			m.step(UINavigation{})
+		}
+	}
+
+	click(reset)
+	click(resume)
+	if want := []string{"resume"}; !slices.Equal(m.did, want) {
+		t.Fatalf("Reset then Resume: actions = %v, want %v", m.did, want)
+	}
+	click(reset)
+	if len(m.did) != 1 {
+		t.Fatalf("actions = %v after one click on Reset", m.did)
+	}
+	click(reset)
+	if want := []string{"resume", "reset"}; !slices.Equal(m.did, want) {
+		t.Errorf("Reset twice: actions = %v, want %v", m.did, want)
 	}
 }
 

@@ -161,13 +161,15 @@ func (m *PauseMenu) build(width, height int) {
 	m.stale = false
 }
 
-// Draw renders the menu
+// Draw renders the menu. A change waits for a held mouse button: a button
+// is clicked on release, and one made during the press would miss it.
 func (m *PauseMenu) Draw(screen *ebiten.Image) {
 	if !m.visible {
 		return
 	}
 	width, height := screen.Bounds().Dx(), screen.Bounds().Dy()
-	if m.ui == nil || m.stale || width != m.width || height != m.height || m.scale != style.FontScale() {
+	stale := m.stale && !ebitenuiInput.MouseButtonPressed(ebiten.MouseButtonLeft)
+	if m.ui == nil || stale || width != m.width || height != m.height || m.scale != style.FontScale() {
 		m.build(width, height)
 	}
 	m.ui.Draw(screen)

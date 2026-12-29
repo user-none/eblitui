@@ -20,7 +20,7 @@ import (
 const (
 	pausePanelWidth  = 720
 	pausePanelHeight = 480
-	pauseButtonWidth = 240 // the buttons of the Game tab
+	pauseButtonWidth = 320 // the full width buttons of the Game tab
 	pauseStateWidth  = 120 // Save and Load
 	pauseSlotWidth   = 40  // a slot number
 )
@@ -31,7 +31,8 @@ const pauseDimAlpha = 128
 // Navigation zones of the pause menu
 const (
 	pauseTabsZone   = "pause-tabs"
-	pauseGameZone   = "pause-game"      // the buttons of the Game tab
+	pauseGameZone   = "pause-game"      // the full width buttons of the Game tab
+	pauseResetZone  = "pause-reset-row" // Exit and Reset, for a core that has a reset
 	pauseSlotsZone  = "pause-slots"     // the slot numbers
 	pauseStatesZone = "pause-states"    // Save and Load
 	pauseBarZone    = "pause-scrollbar" // the scroll bar of a list
@@ -42,6 +43,7 @@ const (
 	pauseResumeKey    = "pause-resume"
 	pauseLibraryKey   = "pause-library"
 	pauseExitKey      = "pause-exit"
+	pauseResetKey     = "pause-reset"
 	pauseSaveKey      = "pause-save"
 	pauseLoadKey      = "pause-load"
 	pauseScrollBarKey = "pause-bar"
@@ -51,7 +53,7 @@ const (
 type PauseTab int
 
 const (
-	PauseTabGame         PauseTab = iota // resume, and leaving the game
+	PauseTabGame         PauseTab = iota // resume, leaving the game, and reset
 	PauseTabStates                       // the save state slots
 	PauseTabAchievements                 // the game's achievements
 	PauseTabCheats                       // the game's own button codes and passwords
@@ -66,11 +68,13 @@ type PauseActions struct {
 	SelectSlot func(slot int) // makes slot the current one
 	SaveState  func()         // saves to the current slot
 	LoadState  func()         // loads the current slot
+	Reset      func()         // presses the console's reset button
 }
 
 // PauseGame is what the pause menu shows for the running game
 type PauseGame struct {
-	SaveSlots int // save state slots, 0 when the core has no save states
+	Reset     bool // the core has a reset button
+	SaveSlots int  // save state slots, 0 when the core has no save states
 	Buttons   []content.ButtonCode
 	Passwords []content.PasswordList
 }
@@ -86,7 +90,8 @@ type PauseScreen struct {
 	achievements PauseAchievements // nil when there are none
 	rebuild      func()            // asks for a Build after a change
 	game         PauseGame
-	tab          PauseTab // the open tab
+	tab          PauseTab             // the open tab
+	confirm      widgets.ConfirmPress // the two-press Reset
 	badges       badgeImages
 }
 
@@ -120,6 +125,7 @@ func (s *PauseScreen) OnEnter(tab PauseTab) {
 	tabs := s.tabs()
 	i := max(0, tabIndex(tabs, tab))
 	s.tab = tabs[i].tab
+	s.confirm.Disarm()
 	s.ResetScrollPosition()
 	s.SetPendingFocus(tabs[i].first)
 }
@@ -127,6 +133,7 @@ func (s *PauseScreen) OnEnter(tab PauseTab) {
 // OnExit releases what the menu holds for display
 func (s *PauseScreen) OnExit() {
 	s.badges = badgeImages{}
+	s.confirm.Disarm()
 	s.ResetScrollPosition()
 	s.ClearFocusButtons()
 }
@@ -268,6 +275,7 @@ func (s *PauseScreen) buildTabs(tabs []pauseTab, open int) *widget.Container {
 		btn := bar.AddTab(t.label, i == open, func(*widget.ButtonClickedEventArgs) {
 			if s.tab != t.tab {
 				s.tab = t.tab
+				s.confirm.Disarm()
 				s.ResetScrollPosition()
 			}
 			s.SetPendingFocus(t.key)
@@ -287,10 +295,23 @@ func (s *PauseScreen) linkTabs(open int, zone string, index int) {
 	s.SetNavTransition(zone, types.DirUp, pauseTabsZone, open)
 }
 
-// pauseButton is a button of the menu: its focus key, label, and action
+// pauseButton is a button of the menu: its focus key, label, and action,
+// and whether it takes a second press to act
 type pauseButton struct {
 	key, label string
 	action     func()
+	confirm    bool
+}
+
+// pauseRow creates an empty row for buttons, spacing pixels apart, in the
+// middle of the column it is added to
+func pauseRow(spacing int) *widget.Container {
+	return widget.NewContainer(
+		widget.ContainerOpts.Layout(widget.NewRowLayout(widget.RowLayoutOpts.Spacing(spacing))),
+		widget.ContainerOpts.WidgetOpts(widget.WidgetOpts.LayoutData(widget.RowLayoutData{
+			Position: widget.RowLayoutPositionCenter,
+		})),
+	)
 }
 
 // addButtons adds buttons to parent, each at least minWidth pixels wide,
@@ -298,7 +319,12 @@ type pauseButton struct {
 func (s *PauseScreen) addButtons(parent *widget.Container, zone, zoneType string, minWidth int, buttons []pauseButton) {
 	var keys []string
 	for _, b := range buttons {
-		btn := widgets.TextButton(b.label, style.ButtonPaddingMedium, func(*widget.ButtonClickedEventArgs) { b.action() })
+		var btn *widget.Button
+		if b.confirm {
+			btn = s.confirm.Button(b.key, b.label, style.ButtonPaddingMedium, s, s.rebuild, b.action)
+		} else {
+			btn = widgets.TextButton(b.label, style.ButtonPaddingMedium, func(*widget.ButtonClickedEventArgs) { b.action() })
+		}
 		btn.GetWidget().MinWidth = minWidth
 		parent.AddChild(btn)
 		s.RegisterFocusButton(b.key, btn)
@@ -307,15 +333,42 @@ func (s *PauseScreen) addButtons(parent *widget.Container, zone, zoneType string
 	s.RegisterNavZone(zone, zoneType, keys, 0)
 }
 
-// buildGame creates the Game tab
+// buildGame creates the Game tab. A core without a reset has a list of full
+// width buttons. With one, Exit and Reset, the less used, share a row under
+// the others. Down goes to Exit, so Reset is not passed on the way, and it
+// takes two presses.
 func (s *PauseScreen) buildGame(open, _ int) widget.PreferredSizeLocateableWidget {
-	column := widgets.CenteredContainer(style.DefaultSpacing)
-	s.addButtons(column, pauseGameZone, types.NavZoneVertical, style.Px(pauseButtonWidth), []pauseButton{
-		{pauseResumeKey, "Resume", s.actions.Resume},
-		{pauseLibraryKey, "Library", s.actions.Library},
-		{pauseExitKey, "Exit", s.actions.Exit},
-	})
+	// The full width is two halves and the space between them, so the row
+	// lines up with the buttons over it
+	half := (style.Px(pauseButtonWidth) - style.DefaultSpacing) / 2
+	full := 2*half + style.DefaultSpacing
+
+	buttons := []pauseButton{
+		{key: pauseResumeKey, label: "Resume", action: s.actions.Resume},
+		{key: pauseLibraryKey, label: "Library", action: s.actions.Library},
+	}
+	exit := pauseButton{key: pauseExitKey, label: "Exit", action: s.actions.Exit}
+	if !s.game.Reset {
+		buttons = append(buttons, exit)
+	}
+	list := widgets.CenteredContainer(style.DefaultSpacing)
+	s.addButtons(list, pauseGameZone, types.NavZoneVertical, full, buttons)
 	s.linkTabs(open, pauseGameZone, types.NavIndexFirst)
+	if !s.game.Reset {
+		return centered(list)
+	}
+
+	row := pauseRow(style.DefaultSpacing)
+	s.addButtons(row, pauseResetZone, types.NavZoneHorizontal, half, []pauseButton{
+		exit,
+		{key: pauseResetKey, label: "Reset", action: s.actions.Reset, confirm: true},
+	})
+	s.SetNavTransition(pauseGameZone, types.DirDown, pauseResetZone, types.NavIndexFirst)
+	s.SetNavTransition(pauseResetZone, types.DirUp, pauseGameZone, types.NavIndexLast)
+
+	column := widgets.CenteredContainer(style.LargeSpacing)
+	column.AddChild(list)
+	column.AddChild(row)
 	return centered(column)
 }
 
@@ -334,16 +387,8 @@ func slotKey(slot int) string {
 // buildStates creates the Save States tab: the slot numbers with the
 // current one active, over Save and Load for that slot
 func (s *PauseScreen) buildStates(open, _ int) widget.PreferredSizeLocateableWidget {
-	row := func(spacing int) *widget.Container {
-		return widget.NewContainer(
-			widget.ContainerOpts.Layout(widget.NewRowLayout(widget.RowLayoutOpts.Spacing(spacing))),
-			widget.ContainerOpts.WidgetOpts(widget.WidgetOpts.LayoutData(widget.RowLayoutData{
-				Position: widget.RowLayoutPositionCenter,
-			})),
-		)
-	}
 	current := s.actions.Slot()
-	slots := row(style.SmallSpacing)
+	slots := pauseRow(style.SmallSpacing)
 	var keys []string
 	for slot := range s.game.SaveSlots {
 		btn := widgets.ToggleButton(strconv.Itoa(slot), slot == current, func(*widget.ButtonClickedEventArgs) {
@@ -358,10 +403,10 @@ func (s *PauseScreen) buildStates(open, _ int) widget.PreferredSizeLocateableWid
 	}
 	s.RegisterNavZone(pauseSlotsZone, types.NavZoneHorizontal, keys, 0)
 
-	states := row(style.DefaultSpacing)
+	states := pauseRow(style.DefaultSpacing)
 	s.addButtons(states, pauseStatesZone, types.NavZoneHorizontal, style.Px(pauseStateWidth), []pauseButton{
-		{pauseSaveKey, "Save", s.actions.SaveState},
-		{pauseLoadKey, "Load", s.actions.LoadState},
+		{key: pauseSaveKey, label: "Save", action: s.actions.SaveState},
+		{key: pauseLoadKey, label: "Load", action: s.actions.LoadState},
 	})
 	s.linkTabs(open, pauseSlotsZone, current)
 	s.SetNavTransition(pauseSlotsZone, types.DirDown, pauseStatesZone, types.NavIndexFirst)
