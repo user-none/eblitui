@@ -56,9 +56,8 @@ type Manager struct {
 	username   string
 	gameLoaded bool
 
-	// Callbacks for unlock events
+	// Callback for unlock events
 	screenshotFunc ScreenshotFunc
-	onUnlockFunc   func(achievementID uint32) // Called when achievement unlocks
 
 	// Progress dirty flag (set when achievements unlock, cleared when detail screen refreshes)
 	progressDirty bool
@@ -135,14 +134,6 @@ func (m *Manager) IsSpectatorMode() bool {
 // SetScreenshotFunc sets the callback for taking screenshots on achievement unlock
 func (m *Manager) SetScreenshotFunc(fn ScreenshotFunc) {
 	m.screenshotFunc = fn
-}
-
-// SetOnUnlockCallback sets a callback that's called when an achievement is unlocked.
-// The callback receives the achievement ID. Used by the overlay to update its display.
-func (m *Manager) SetOnUnlockCallback(fn func(achievementID uint32)) {
-	m.mu.Lock()
-	m.onUnlockFunc = fn
-	m.mu.Unlock()
 }
 
 // IsProgressDirty returns true if achievements were unlocked since the last check.
@@ -628,18 +619,13 @@ func (m *Manager) handleEvent(event *rcheevos.Event) {
 			return
 		}
 
-		// Mark progress as dirty, update cache, and notify callback
+		// Mark progress as dirty and update cache
 		m.mu.Lock()
 		m.progressDirty = true
-		onUnlock := m.onUnlockFunc
 
 		// Update cached achievement to mark as unlocked and move to end of list
 		m.updateCachedAchievementUnlocked(achievementID)
 		m.mu.Unlock()
-
-		if onUnlock != nil {
-			onUnlock(achievementID)
-		}
 
 		// Get cached badge
 		game := m.client.GetGame()
@@ -711,13 +697,6 @@ func (m *Manager) handleEvent(event *rcheevos.Event) {
 }
 
 // --- Achievement Viewing API ---
-
-// IsGameLoaded returns whether a game is currently loaded for achievements
-func (m *Manager) IsGameLoaded() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.gameLoaded
-}
 
 // cacheAchievements fetches and caches achievements for the current game session.
 // Called internally after LoadGame succeeds.

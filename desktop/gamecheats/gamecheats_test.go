@@ -62,6 +62,27 @@ func TestMatches(t *testing.T) {
 	}
 }
 
+func TestGameCodes(t *testing.T) {
+	filter := content.CheatFilter{CRC32: []string{"aaaaaaaa"}}
+	db := cheatFiles{"game": {
+		Buttons:   []content.ButtonSet{{CheatFilter: filter, Codes: []content.ButtonCode{buttonCode("Level Select")}}},
+		Passwords: []content.PasswordSet{{CheatFilter: filter, Lists: []content.PasswordList{passwordList("Levels")}}},
+	}}
+	buttons, passwords := GameCodes(Target{Key: "game", CRC32: "aaaaaaaa"}, db)
+	if len(buttons) != 1 || buttons[0].Name != "Level Select" {
+		t.Errorf("buttons = %+v, want Level Select", buttons)
+	}
+	if len(passwords) != 1 || passwords[0].Name != "Levels" {
+		t.Errorf("passwords = %+v, want Levels", passwords)
+	}
+	if b, p := GameCodes(Target{Key: "game", CRC32: "bbbbbbbb"}, db); len(b) != 0 || len(p) != 0 {
+		t.Errorf("another build got %+v and %+v", b, p)
+	}
+	if b, p := GameCodes(Target{Key: "game", CRC32: "aaaaaaaa"}, nil); len(b) != 0 || len(p) != 0 {
+		t.Errorf("no cheat files gave %+v and %+v", b, p)
+	}
+}
+
 func TestSelectedTarget(t *testing.T) {
 	g := &storage.GameEntry{GameID: "game", SelectedCart: 1, Carts: []storage.GameCart{
 		{File: "a", ID: "T-1", CRC32: "aaaaaaaa"},

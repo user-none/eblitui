@@ -20,10 +20,15 @@ func (c *CheatsSection) buildButtons(focus types.FocusManager, page *widget.Cont
 	if label := c.fileLabel(); label != "" {
 		page.AddChild(widgets.NoticeText("For " + label))
 	}
-	for _, code := range c.set.Buttons {
+	AddButtonCodes(page, c.set.Buttons, width)
+	c.linkScrollBar(focus)
+}
+
+// AddButtonCodes adds a row for each of codes to page, width pixels wide
+func AddButtonCodes(page *widget.Container, codes []content.ButtonCode, width int) {
+	for _, code := range codes {
 		page.AddChild(buildCodeRow(code, width))
 	}
-	c.linkScrollBar(focus)
 }
 
 // buildCodeRow creates the row of a button code, width pixels wide: its
@@ -55,8 +60,8 @@ func buildCodeRow(code content.ButtonCode, width int) *widget.Container {
 	)
 	for _, l := range lines {
 		if l.text != "" {
-			details.AddChild(wrappedText(l.label, style.TextSecondary, labelWidth, labelWidth))
-			details.AddChild(wrappedText(l.text, l.clr, textWidth, 0))
+			details.AddChild(widgets.WrappedText(l.label, style.TextSecondary, labelWidth, labelWidth))
+			details.AddChild(widgets.WrappedText(l.text, l.clr, textWidth, 0))
 		}
 	}
 
@@ -66,7 +71,7 @@ func buildCodeRow(code content.ButtonCode, width int) *widget.Container {
 			widget.RowLayoutOpts.Spacing(style.TinySpacing),
 		)),
 	)
-	body.AddChild(wrappedText(code.Name, style.Text, widgets.SettingsRowLabelWidth(width), 0))
+	body.AddChild(widgets.WrappedText(code.Name, style.Text, widgets.SettingsRowLabelWidth(width), 0))
 	body.AddChild(details)
 	row := widgets.SettingsRow(1)
 	row.AddChild(body)

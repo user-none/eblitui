@@ -5,7 +5,6 @@ package detail
 
 import (
 	"slices"
-	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -15,7 +14,6 @@ import (
 	"github.com/user-none/eblitui/desktop/content"
 	"github.com/user-none/eblitui/desktop/gamecheats"
 	"github.com/user-none/eblitui/desktop/storage"
-	"github.com/user-none/eblitui/desktop/style"
 	"github.com/user-none/eblitui/desktop/types"
 	"github.com/user-none/eblitui/desktop/widgets"
 )
@@ -331,26 +329,5 @@ func TestCheatTabFollowsSelectedCart(t *testing.T) {
 		if got, want := focus.zones[tabsZone], []string{deviceTabKey, passwordsTabKey}; !slices.Equal(got, want) {
 			t.Errorf("tabs = %v, want %v", got, want)
 		}
-	}
-}
-
-func TestWrappedText(t *testing.T) {
-	input := strings.Repeat("Up, Down, Left, Right, ", 12) + "Start"
-	txt := wrappedText(input, style.Text, 300, 0)
-	lines := strings.Split(txt.Label, "\n")
-	if len(lines) < 2 {
-		t.Fatalf("a long input is on %d line", len(lines))
-	}
-	for _, l := range lines {
-		if w := style.MeasureWidth(l); w > 300 {
-			t.Errorf("line %q is %v wide, want at most 300", l, w)
-		}
-	}
-	if got := strings.Join(lines, " "); got != input {
-		t.Errorf("wrapped text = %q, want all of %q", got, input)
-	}
-	// A password that fits keeps its spaces
-	if got := wrappedText("  AB  C", style.Text, 300, 0).Label; got != "  AB  C" {
-		t.Errorf("short text = %q, want it unchanged", got)
 	}
 }

@@ -169,12 +169,17 @@ The app is a state machine that transitions between screens:
 - Gamepad input: standard layout with 2-player support
 - Analog stick and trigger input for cores that accept it
 - Gamepad rumble/haptic feedback via .erumble rumble files
-- Pause menu with resume, return to library, and exit options
+- Pause menu, a window over the game with tabs: Game (resume, return to
+  library, exit), Save States, Achievements, and Cheats
+- A pause menu tab is shown only when the running game has something for
+  it: a core with save states, loaded achievements, and button codes or
+  passwords
 - Play time tracking per game
 
 ### Save States
 
-- 10 save slots per game
+- 10 save slots per game, chosen, saved and loaded with keys or on the
+  pause menu's Save States tab
 - Auto-save on exit, auto-resume on launch
 - SRAM battery save persistence
 - Resume state (separate from manual slots)
@@ -272,7 +277,8 @@ A cheat file can also hold what the game itself accepts: button codes in
 nothing applies them. Each set lists the builds it is for, with the same
 ID and CRC-32 filter as the database cheats. When the selected file has
 any, the Cheats page gets tabs: Cheat Codes, the cheats above, and Button
-Codes and Passwords for those that have entries.
+Codes and Passwords for those that have entries. The pause menu's Cheats
+tab lists both for the file being run.
 
 Cheat support is available when the core implements `coreif.Memory` and
 the emulator's `CheatFormat` names a system the `cheats` package knows:
@@ -334,7 +340,7 @@ Shaders are written in Ebiten's Kage shading language.
 - Auto-screenshot on achievement unlock
 - Encore mode (re-trigger unlocked achievements)
 - Spectator mode (track without submitting)
-- In-game achievement overlay
+- Achievement list on the pause menu, which Tab opens and closes
 - Per-game and library-wide progress tracking
 
 Requires the core to implement `coreif.Memory`.
@@ -402,7 +408,7 @@ corruption.
 
 | Package | Description |
 |---|---|
-| `screens` | UI screens (library, detail, settings, scan, error, file picker) |
+| `screens` | UI screens (library, detail, settings, scan, error, file picker, pause menu) |
 | `screens/detail` | Detail screen pages: Overview, Cheats, Settings, and Screenshots |
 | `screens/settings` | Settings screen sections |
 | `cheats` | Cheat code string decoding into memory operations (standard library only) |
@@ -446,7 +452,7 @@ go test ./...
 ```
 
 Test coverage includes state management, audio buffering, save states,
-rewind, turbo, pause menu, achievement overlay, search, scanning,
+rewind, turbo, pause menu, search, scanning,
 storage validation, shader ordering, themes, rumble engine, cheat
 decoding and the cheat engine, the Cheats page, the text edit model, and
 game metadata resolution.

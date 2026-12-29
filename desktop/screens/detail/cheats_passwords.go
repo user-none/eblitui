@@ -13,21 +13,26 @@ import (
 	"github.com/user-none/eblitui/desktop/widgets"
 )
 
-// buildPasswords adds the password lists to page, each a heading with its
-// description and a row for each password
+// buildPasswords adds the password lists to page
 func (c *CheatsSection) buildPasswords(focus types.FocusManager, page *widget.Container) {
 	width := widgets.PageRowWidth(c.contentWidth())
 	if label := c.fileLabel(); label != "" {
 		page.AddChild(widgets.NoticeText("For " + label))
 	}
-	effect, password := passwordWidths(c.set.Passwords, width)
-	for _, list := range c.set.Passwords {
+	AddPasswords(page, c.set.Passwords, width)
+	c.linkScrollBar(focus)
+}
+
+// AddPasswords adds lists to page, width pixels wide: for each a heading
+// with its description, and a row for each password
+func AddPasswords(page *widget.Container, lists []content.PasswordList, width int) {
+	effect, password := passwordWidths(lists, width)
+	for _, list := range lists {
 		addPasswordHeader(page, list.EntryText, width)
 		for _, r := range list.Rows {
 			page.AddChild(buildPasswordRow(r, effect, password))
 		}
 	}
-	c.linkScrollBar(focus)
 }
 
 // addPasswordHeader adds the top of a password list to page: its name as a
@@ -36,11 +41,11 @@ func addPasswordHeader(page *widget.Container, t content.EntryText, width int) {
 	page.AddChild(widgets.SectionHeader(t.Name))
 	for _, text := range []string{t.Where, t.Effect, t.Note} {
 		if text != "" {
-			page.AddChild(wrappedText(text, style.TextSecondary, width, 0))
+			page.AddChild(widgets.WrappedText(text, style.TextSecondary, width, 0))
 		}
 	}
 	if t.Warning != "" {
-		page.AddChild(wrappedText("Warning: "+t.Warning, style.Warning, width, 0))
+		page.AddChild(widgets.WrappedText("Warning: "+t.Warning, style.Warning, width, 0))
 	}
 }
 
@@ -77,8 +82,8 @@ func buildPasswordRow(r content.PasswordRow, effect, password int) *widget.Conta
 			widget.RowLayoutOpts.Spacing(style.DefaultSpacing),
 		)),
 	)
-	texts.AddChild(wrappedText(r.Effect, style.TextSecondary, effect, effect))
-	texts.AddChild(wrappedText(r.Password, style.Text, password, 0))
+	texts.AddChild(widgets.WrappedText(r.Effect, style.TextSecondary, effect, effect))
+	texts.AddChild(widgets.WrappedText(r.Password, style.Text, password, 0))
 	row := widgets.SettingsRow(1)
 	row.AddChild(texts)
 	return row

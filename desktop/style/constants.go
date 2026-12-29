@@ -39,21 +39,10 @@ const (
 	baseFolderListMinHeight = 100
 	baseProgressBarWidth    = 300
 	baseProgressBarHeight   = 20
-	baseAchievementRowSpac  = 4
 
 	// Overlay (notification/search shared)
 	baseOverlayPadding = 12
 	baseOverlayMargin  = 8
-
-	// Pause menu
-	basePauseMinWidth = 150
-	basePauseMaxWidth = 350
-	basePauseMinBtnH  = 40
-	basePauseMaxBtnH  = 60
-
-	// Achievement overlay
-	baseAchievementPanelMargin = 40
-	baseAchievementMinPanelH   = 200
 
 	// Achievement notification
 	baseAchNotifyMargin   = 20
@@ -76,10 +65,7 @@ const (
 	baseListColLastPlayed       = 100
 	baseSettingsRowHeight       = 38
 	baseEstimatedViewportHeight = 400
-	baseAchievementRowHeight    = 92
 	baseAchievementBadgeSize    = 56
-	baseAchievementOverlayW     = 500
-	baseAchievementOverlayPad   = 16
 )
 
 // Layout vars used across screens, scaled at runtime from the base constants.
@@ -168,19 +154,8 @@ var (
 	OverlayMargin  = baseOverlayMargin
 )
 
-// Pause menu vars
+// Achievement notification vars
 var (
-	PauseMenuMinWidth     = basePauseMinWidth
-	PauseMenuMaxWidth     = basePauseMaxWidth
-	PauseMenuMinBtnHeight = basePauseMinBtnH
-	PauseMenuMaxBtnHeight = basePauseMaxBtnH
-)
-
-// Achievement UI vars
-var (
-	AchievementRowSpacing      = baseAchievementRowSpac
-	AchievementPanelMargin     = baseAchievementPanelMargin
-	AchievementMinPanelHeight  = baseAchievementMinPanelH
 	AchievementNotifyMargin    = baseAchNotifyMargin
 	AchievementNotifyBadgeSize = baseAchNotifyBadge
 	AchievementNotifyPaddingH  = baseAchNotifyPaddingH
@@ -194,10 +169,5 @@ var (
 	ListMinTitleWidth = baseListMinTitleWidth
 )
 
-// Achievement list and overlay values
-var (
-	AchievementBadgeSize      = baseAchievementBadgeSize
-	AchievementRowHeight      = baseAchievementRowHeight
-	AchievementOverlayWidth   = baseAchievementOverlayW
-	AchievementOverlayPadding = baseAchievementOverlayPad
-)
+// Size of a badge in the achievement list
+var AchievementBadgeSize = baseAchievementBadgeSize

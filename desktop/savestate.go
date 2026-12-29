@@ -13,6 +13,9 @@ import (
 	"github.com/user-none/eblitui/desktop/storage"
 )
 
+// saveSlots is the number of save state slots a game has
+const saveSlots = 10
+
 // SaveStateManager handles save state operations
 type SaveStateManager struct {
 	currentSlot  int
@@ -32,7 +35,7 @@ func NewSaveStateManager(notification *Notification) *SaveStateManager {
 // SetGame sets the current game for save states: gameID is the library
 // entry's key and loc where the saves of the file being run are kept
 // (storage.GameEntry.SaveLocation). The last-used slot is restored from
-// the entry's settings file.
+// the entry's settings file; one that is not a valid slot gives slot 0.
 func (m *SaveStateManager) SetGame(gameID string, loc storage.SaveLocation) {
 	m.gameID = gameID
 	m.loc = loc
@@ -46,7 +49,9 @@ func (m *SaveStateManager) SetGame(gameID string, loc storage.SaveLocation) {
 		log.Printf("Failed to load game settings for %s: %v", gameID, err)
 		return
 	}
-	m.currentSlot = settings.SaveStates.Slot
+	if slot := settings.SaveStates.Slot; slot >= 0 && slot < saveSlots {
+		m.currentSlot = slot
+	}
 }
 
 // GetCurrentSlot returns the current save slot
@@ -54,9 +59,19 @@ func (m *SaveStateManager) GetCurrentSlot() int {
 	return m.currentSlot
 }
 
+// SelectSlot makes slot the current save slot. A slot out of range is
+// ignored.
+func (m *SaveStateManager) SelectSlot(slot int) {
+	if slot < 0 || slot >= saveSlots || slot == m.currentSlot {
+		return
+	}
+	m.currentSlot = slot
+	m.persistSlot()
+}
+
 // NextSlot cycles to the next save slot
 func (m *SaveStateManager) NextSlot() {
-	m.currentSlot = (m.currentSlot + 1) % 10
+	m.currentSlot = (m.currentSlot + 1) % saveSlots
 	m.persistSlot()
 	if m.notification != nil {
 		m.notification.ShowShort(fmt.Sprintf("Slot %d", m.currentSlot))
@@ -67,7 +82,7 @@ func (m *SaveStateManager) NextSlot() {
 func (m *SaveStateManager) PreviousSlot() {
 	m.currentSlot--
 	if m.currentSlot < 0 {
-		m.currentSlot = 9
+		m.currentSlot = saveSlots - 1
 	}
 	m.persistSlot()
 	if m.notification != nil {
@@ -102,8 +117,18 @@ func (m *SaveStateManager) stateDir() (string, error) {
 	return m.loc.Dir, nil
 }
 
-// Save saves the current state to the current slot
+// notify shows message briefly, when there is somewhere to show it
+func (m *SaveStateManager) notify(message string) {
+	if m.notification != nil {
+		m.notification.ShowShort(message)
+	}
+}
+
+// Save saves the current state to the current slot and shows whether it did
 func (m *SaveStateManager) Save(saveStater coreif.SaveStater) error {
+	message := "Failed to save state"
+	defer func() { m.notify(message) }()
+
 	if m.gameID == "" {
 		return fmt.Errorf("no game set")
 	}
@@ -125,15 +150,15 @@ func (m *SaveStateManager) Save(saveStater coreif.SaveStater) error {
 		return fmt.Errorf("failed to write state file: %w", err)
 	}
 
-	if m.notification != nil {
-		m.notification.ShowShort(fmt.Sprintf("State saved to slot %d", m.currentSlot))
-	}
-
+	message = fmt.Sprintf("State saved to slot %d", m.currentSlot)
 	return nil
 }
 
-// Load loads the state from the current slot
+// Load loads the state from the current slot and shows whether it did
 func (m *SaveStateManager) Load(saveStater coreif.SaveStater) error {
+	message := "Failed to load state"
+	defer func() { m.notify(message) }()
+
 	if m.gameID == "" {
 		return fmt.Errorf("no game set")
 	}
@@ -147,9 +172,7 @@ func (m *SaveStateManager) Load(saveStater coreif.SaveStater) error {
 
 	// Check if state exists
 	if _, err := os.Stat(statePath); os.IsNotExist(err) {
-		if m.notification != nil {
-			m.notification.ShowShort(fmt.Sprintf("No save in slot %d", m.currentSlot))
-		}
+		message = fmt.Sprintf("No save in slot %d", m.currentSlot)
 		return fmt.Errorf("no save in slot %d", m.currentSlot)
 	}
 
@@ -162,10 +185,7 @@ func (m *SaveStateManager) Load(saveStater coreif.SaveStater) error {
 		return fmt.Errorf("failed to deserialize state: %w", err)
 	}
 
-	if m.notification != nil {
-		m.notification.ShowShort("State loaded")
-	}
-
+	message = "State loaded"
 	return nil
 }
 

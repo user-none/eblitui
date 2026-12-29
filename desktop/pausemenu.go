@@ -4,331 +4,179 @@
 package desktop
 
 import (
-	"image"
-
+	"github.com/ebitenui/ebitenui"
+	ebitenuiInput "github.com/ebitenui/ebitenui/input"
+	"github.com/ebitenui/ebitenui/widget"
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
-	"github.com/hajimehoshi/ebiten/v2/text/v2"
+	"github.com/user-none/eblitui/desktop/screens"
 	"github.com/user-none/eblitui/desktop/style"
 	"github.com/user-none/eblitui/desktop/types"
 )
 
-// PauseMenuOption represents a menu option
-type PauseMenuOption int
-
-const (
-	PauseMenuResume PauseMenuOption = iota
-	PauseMenuLibrary
-	PauseMenuExit
-	PauseMenuOptionCount
-)
-
-// PauseMenu handles the in-game pause menu
+// PauseMenu shows the pause screen over the game and handles its input. It
+// has a UI of its own, since the game is drawn without one.
 type PauseMenu struct {
-	visible       bool
-	selectedIndex int
-	onResume      func()
-	onLibrary     func()
-	onExit        func()
+	screen   *screens.PauseScreen
+	onResume func()
+	visible  bool
 
-	// Cached layout info for mouse hit testing
-	buttonRects []image.Rectangle
+	// ui is made by Draw, which knows the screen size: when the menu opens,
+	// when stale is set, and when the size or scale it was made for changes.
+	// It is nil while the menu is closed.
+	ui            *ebitenui.UI
+	stale         bool
+	width, height int
+	scale         float64
 
-	// Cached images to avoid per-frame allocations
-	cache struct {
-		screenW, screenH int
-		themeName        string
-		fontScale        float64
-		panelW, panelH   int
-		buttonW, buttonH int
-		dimOverlay       *ebiten.Image
-		panelBg          *ebiten.Image
-		buttonBgs        [PauseMenuOptionCount]*ebiten.Image
-		buttonBgSelected *ebiten.Image
+	// inputGuard is set when the menu opens. It keeps the UI from taking an
+	// Enter, Space or mouse press held from playing as a press of a button.
+	inputGuard bool
+}
+
+// NewPauseMenu creates the pause menu. achievements is nil when the
+// application has none.
+func NewPauseMenu(actions screens.PauseActions, achievements screens.PauseAchievements) *PauseMenu {
+	m := &PauseMenu{onResume: actions.Resume}
+	m.screen = screens.NewPauseScreen(actions, achievements, func() { m.stale = true })
+	return m
+}
+
+// SetGame sets what the menu shows for the game that is now running
+func (m *PauseMenu) SetGame(game screens.PauseGame) {
+	m.screen.SetGame(game)
+}
+
+// Show opens the menu on tab, or changes to it when the menu is open
+func (m *PauseMenu) Show(tab screens.PauseTab) {
+	if !m.visible {
+		m.visible = true
+		m.inputGuard = true
 	}
-
-	// Pre-allocated draw options (reset each use)
-	drawOpts ebiten.DrawImageOptions
-	textOpts text.DrawOptions
+	m.stale = true
+	m.screen.OnEnter(tab)
 }
 
-// NewPauseMenu creates a new pause menu
-func NewPauseMenu(onResume, onLibrary, onExit func()) *PauseMenu {
-	return &PauseMenu{
-		visible:       false,
-		selectedIndex: 0,
-		onResume:      onResume,
-		onLibrary:     onLibrary,
-		onExit:        onExit,
-		buttonRects:   make([]image.Rectangle, PauseMenuOptionCount),
-	}
-}
-
-// Show displays the pause menu
-func (m *PauseMenu) Show() {
-	m.visible = true
-	m.selectedIndex = 0
-}
-
-// Hide hides the pause menu
+// Hide closes the menu
 func (m *PauseMenu) Hide() {
 	m.visible = false
+	m.ui = nil
+	m.screen.OnExit()
 }
 
-// IsVisible returns whether the menu is visible
+// IsVisible returns whether the menu is open
 func (m *PauseMenu) IsVisible() bool {
 	return m.visible
 }
 
-// Update handles input for the pause menu. Navigation (keyboard arrows,
-// gamepad D-pad, and left analog stick) and the activate/back/start actions
-// are supplied by the shared InputManager via nav, keeping behavior identical
-// to the rest of the UI. Mouse and keyboard Enter/Space are handled directly.
+// Tab returns the open tab
+func (m *PauseMenu) Tab() screens.PauseTab {
+	return m.screen.Tab()
+}
+
+// HasTab reports whether the running game has something for tab
+func (m *PauseMenu) HasTab(tab screens.PauseTab) bool {
+	return m.screen.HasTab(tab)
+}
+
+// Update handles input for the menu. Directions and the gamepad buttons
+// come from the shared InputManager in nav. Enter, Space and the mouse are
+// handled by the UI.
 func (m *PauseMenu) Update(nav UINavigation) {
 	if !m.visible {
 		return
 	}
-
-	// Navigation and activate/back actions from the shared InputManager.
-	if m.applyNavigation(nav) {
+	// Back (ESC / B) and Start resume from any tab
+	if nav.Back || nav.OpenSettings {
+		m.onResume()
 		return
 	}
-
-	// Keyboard selection (Enter/Space is not part of UINavigation)
-	if inpututil.IsKeyJustPressed(ebiten.KeyEnter) || inpututil.IsKeyJustPressed(ebiten.KeySpace) {
-		m.handleSelect()
+	if m.ui != nil {
+		m.navigate(nav)
+	}
+	if m.inputGuard || m.ui == nil {
+		// ui.Update does this otherwise. Without it a mouse press made now
+		// would look new to the UI later.
+		ebitenuiInput.Update()
+		ebitenuiInput.AfterUpdate()
+		m.inputGuard = m.inputGuard && activationHeld()
 		return
 	}
+	m.scrollKeys()
+	m.ui.Update()
+}
 
-	// Mouse click
-	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) {
-		mx, my := ebiten.CursorPosition()
-		for i, rect := range m.buttonRects {
-			if image.Pt(mx, my).In(rect) {
-				m.selectedIndex = i
-				m.handleSelect()
-				return
+// navigate applies a direction and the gamepad's activate button to the
+// focused widget. A direction with nowhere to go leaves the focus as it is.
+func (m *PauseMenu) navigate(nav UINavigation) {
+	focused := m.ui.GetFocusedWidget()
+	if nav.Direction != types.DirNone {
+		switch {
+		case focused == nil:
+			// A click beside the buttons takes the focus away
+			m.ui.SetFocusedWidget(m.screen.FirstFocus())
+		case m.screen.ScrollBy(focused, nav.Direction):
+		default:
+			if next := m.screen.FindFocusInDirection(focused, nav.Direction); next != nil {
+				m.ui.SetFocusedWidget(next)
 			}
 		}
 	}
-
-	// Mouse hover for selection highlight
-	mx, my := ebiten.CursorPosition()
-	for i, rect := range m.buttonRects {
-		if image.Pt(mx, my).In(rect) {
-			m.selectedIndex = i
-			break
-		}
-	}
-}
-
-// applyNavigation applies shared InputManager navigation to the menu. Up/Down
-// move the selection (clamped, no wrap); Back (ESC/B) and Start resume; Activate
-// (gamepad A) selects. Returns true when the menu was resolved (resumed or a
-// selection was made), signalling that no further input should be processed.
-func (m *PauseMenu) applyNavigation(nav UINavigation) bool {
-	switch nav.Direction {
-	case types.DirUp:
-		if m.selectedIndex > 0 {
-			m.selectedIndex--
-		}
-	case types.DirDown:
-		if m.selectedIndex < int(PauseMenuOptionCount)-1 {
-			m.selectedIndex++
-		}
-	}
-
-	// Back (ESC / B) or Start acts as Resume
-	if nav.Back || nav.OpenSettings {
-		m.selectedIndex = int(PauseMenuResume)
-		m.handleSelect()
-		return true
-	}
-
-	// Activate (gamepad A) selects the current option
 	if nav.Activate {
-		m.handleSelect()
-		return true
-	}
-
-	return false
-}
-
-// handleSelect processes the current selection
-func (m *PauseMenu) handleSelect() {
-	switch PauseMenuOption(m.selectedIndex) {
-	case PauseMenuResume:
-		m.Hide()
-		if m.onResume != nil {
-			m.onResume()
-		}
-	case PauseMenuLibrary:
-		m.Hide()
-		if m.onLibrary != nil {
-			m.onLibrary()
-		}
-	case PauseMenuExit:
-		m.Hide()
-		if m.onExit != nil {
-			m.onExit()
+		if btn, ok := m.ui.GetFocusedWidget().(*widget.Button); ok {
+			btn.Click()
 		}
 	}
 }
 
-// rebuildCache recreates cached images when screen dimensions change
-func (m *PauseMenu) rebuildCache(screenW, screenH int) {
-	// Deallocate old images if they exist
-	if m.cache.dimOverlay != nil {
-		m.cache.dimOverlay.Deallocate()
-	}
-	if m.cache.panelBg != nil {
-		m.cache.panelBg.Deallocate()
-	}
-	if m.cache.buttonBgSelected != nil {
-		m.cache.buttonBgSelected.Deallocate()
-	}
-	for i := range m.cache.buttonBgs {
-		if m.cache.buttonBgs[i] != nil {
-			m.cache.buttonBgs[i].Deallocate()
-			m.cache.buttonBgs[i] = nil
-		}
-	}
-
-	m.cache.screenW = screenW
-	m.cache.screenH = screenH
-	m.cache.themeName = style.CurrentThemeName
-	m.cache.fontScale = style.FontScale()
-
-	// Create dim overlay
-	m.cache.dimOverlay = ebiten.NewImage(screenW, screenH)
-	dimColor := style.DimOverlay
-	dimColor.A = 128
-	m.cache.dimOverlay.Fill(dimColor)
-
-	// Calculate panel dimensions
-	panelWidth := screenW * 40 / 100
-	if panelWidth < style.PauseMenuMinWidth {
-		panelWidth = style.PauseMenuMinWidth
-	}
-	if panelWidth > style.PauseMenuMaxWidth {
-		panelWidth = style.PauseMenuMaxWidth
-	}
-
-	// Calculate button dimensions
-	buttonWidth := panelWidth * 80 / 100
-	buttonHeight := screenH * 8 / 100
-	if buttonHeight < style.PauseMenuMinBtnHeight {
-		buttonHeight = style.PauseMenuMinBtnHeight
-	}
-	if buttonHeight > style.PauseMenuMaxBtnHeight {
-		buttonHeight = style.PauseMenuMaxBtnHeight
-	}
-
-	buttonSpacing := buttonHeight / 4
-	padding := buttonHeight / 2
-
-	// Calculate panel height based on content
-	numOptions := int(PauseMenuOptionCount)
-	panelHeight := padding*2 + numOptions*buttonHeight + (numOptions-1)*buttonSpacing
-
-	m.cache.panelW = panelWidth
-	m.cache.panelH = panelHeight
-	m.cache.buttonW = buttonWidth
-	m.cache.buttonH = buttonHeight
-
-	// Create panel background
-	m.cache.panelBg = ebiten.NewImage(panelWidth, panelHeight)
-	m.cache.panelBg.Fill(style.Surface)
-
-	// Draw panel border
-	for x := 0; x < panelWidth; x++ {
-		m.cache.panelBg.Set(x, 0, style.Border)
-		m.cache.panelBg.Set(x, panelHeight-1, style.Border)
-	}
-	for y := 0; y < panelHeight; y++ {
-		m.cache.panelBg.Set(0, y, style.Border)
-		m.cache.panelBg.Set(panelWidth-1, y, style.Border)
-	}
-
-	// Create selected button background
-	m.cache.buttonBgSelected = ebiten.NewImage(buttonWidth, buttonHeight)
-	m.cache.buttonBgSelected.Fill(style.Primary)
-
-	// Create unselected button backgrounds
-	for i := range m.cache.buttonBgs {
-		m.cache.buttonBgs[i] = ebiten.NewImage(buttonWidth, buttonHeight)
-		m.cache.buttonBgs[i].Fill(style.Surface)
-
-		// Draw border
-		for x := 0; x < buttonWidth; x++ {
-			m.cache.buttonBgs[i].Set(x, 0, style.Border)
-			m.cache.buttonBgs[i].Set(x, buttonHeight-1, style.Border)
-		}
-		for y := 0; y < buttonHeight; y++ {
-			m.cache.buttonBgs[i].Set(0, y, style.Border)
-			m.cache.buttonBgs[i].Set(buttonWidth-1, y, style.Border)
-		}
+// scrollKeys scrolls the open tab's list for the keys that are not part of
+// UINavigation
+func (m *PauseMenu) scrollKeys() {
+	switch {
+	case inpututil.IsKeyJustPressed(ebiten.KeyPageUp):
+		m.screen.ScrollPage(-1)
+	case inpututil.IsKeyJustPressed(ebiten.KeyPageDown):
+		m.screen.ScrollPage(1)
+	case inpututil.IsKeyJustPressed(ebiten.KeyHome):
+		m.screen.ScrollToEnd(-1)
+	case inpututil.IsKeyJustPressed(ebiten.KeyEnd):
+		m.screen.ScrollToEnd(1)
 	}
 }
 
-// Draw renders the pause menu
+// build makes the UI for a screen width by height pixels, keeping the
+// scroll position and focus of the one it replaces
+func (m *PauseMenu) build(width, height int) {
+	m.screen.SaveScrollPosition()
+	if m.ui != nil {
+		m.screen.SaveFocusState(m.ui.GetFocusedWidget())
+	}
+	// Tab opens and closes the achievements, so it does not move the focus
+	m.ui = &ebitenui.UI{Container: m.screen.Build(width, height), DisableDefaultFocus: true}
+	if target := m.screen.GetPendingFocus(); target != nil {
+		m.ui.SetFocusedWidget(target)
+	}
+	m.screen.ClearPendingFocus()
+	m.width, m.height, m.scale = width, height, style.FontScale()
+	m.stale = false
+}
+
+// Draw renders the menu
 func (m *PauseMenu) Draw(screen *ebiten.Image) {
 	if !m.visible {
 		return
 	}
-
-	bounds := screen.Bounds()
-	screenW := bounds.Dx()
-	screenH := bounds.Dy()
-
-	// Rebuild cache if screen dimensions, theme, or scale changed
-	if m.cache.screenW != screenW || m.cache.screenH != screenH || m.cache.themeName != style.CurrentThemeName || m.cache.fontScale != style.FontScale() {
-		m.rebuildCache(screenW, screenH)
+	width, height := screen.Bounds().Dx(), screen.Bounds().Dy()
+	if m.ui == nil || m.stale || width != m.width || height != m.height || m.scale != style.FontScale() {
+		m.build(width, height)
 	}
+	m.ui.Draw(screen)
+}
 
-	// Draw dim overlay (reuse cached image)
-	screen.DrawImage(m.cache.dimOverlay, nil)
-
-	// Calculate positions using cached dimensions
-	panelX := (screenW - m.cache.panelW) / 2
-	panelY := (screenH - m.cache.panelH) / 2
-
-	// Draw panel background (reuse cached image and draw options)
-	m.drawOpts.GeoM.Reset()
-	m.drawOpts.GeoM.Translate(float64(panelX), float64(panelY))
-	screen.DrawImage(m.cache.panelBg, &m.drawOpts)
-
-	// Draw menu options
-	options := []string{"Resume", "Library", "Exit"}
-	buttonSpacing := m.cache.buttonH / 4
-	padding := m.cache.buttonH / 2
-	startY := panelY + padding
-
-	for i, optionText := range options {
-		buttonX := panelX + (m.cache.panelW-m.cache.buttonW)/2
-		buttonY := startY + i*(m.cache.buttonH+buttonSpacing)
-
-		// Cache button rect for mouse hit testing
-		m.buttonRects[i] = image.Rect(buttonX, buttonY, buttonX+m.cache.buttonW, buttonY+m.cache.buttonH)
-
-		// Select appropriate cached button image
-		var btnImg *ebiten.Image
-		if i == m.selectedIndex {
-			btnImg = m.cache.buttonBgSelected
-		} else {
-			btnImg = m.cache.buttonBgs[i]
-		}
-
-		m.drawOpts.GeoM.Reset()
-		m.drawOpts.GeoM.Translate(float64(buttonX), float64(buttonY))
-		screen.DrawImage(btnImg, &m.drawOpts)
-
-		// Draw text centered (reuse text options)
-		m.textOpts = text.DrawOptions{}
-		m.textOpts.GeoM.Translate(float64(buttonX+m.cache.buttonW/2), float64(buttonY+m.cache.buttonH/2))
-		m.textOpts.PrimaryAlign = text.AlignCenter
-		m.textOpts.SecondaryAlign = text.AlignCenter
-		m.textOpts.ColorScale.ScaleWithColor(style.Text)
-		text.Draw(screen, optionText, *style.FontFace(), &m.textOpts)
-	}
+// activationHeld reports whether an input that presses a focused or hovered
+// button is held
+func activationHeld() bool {
+	return ebiten.IsKeyPressed(ebiten.KeyEnter) ||
+		ebiten.IsKeyPressed(ebiten.KeySpace) ||
+		ebiten.IsMouseButtonPressed(ebiten.MouseButtonLeft)
 }

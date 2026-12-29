@@ -315,9 +315,6 @@ func applyScale() {
 	SettingsFolderListMinHeight = Px(baseFolderListMinHeight)
 	ProgressBarWidth = Px(baseProgressBarWidth)
 	ProgressBarHeight = Px(baseProgressBarHeight)
-	AchievementRowSpacing = Px(baseAchievementRowSpac)
-	AchievementPanelMargin = Px(baseAchievementPanelMargin)
-	AchievementMinPanelHeight = Px(baseAchievementMinPanelH)
 	AchievementNotifyMargin = Px(baseAchNotifyMargin)
 	AchievementNotifyBadgeSize = Px(baseAchNotifyBadge)
 	AchievementNotifyPaddingH = Px(baseAchNotifyPaddingH)
@@ -326,16 +323,10 @@ func applyScale() {
 	AchievementNotifyBorder = Px(baseAchNotifyBorder)
 	OverlayPadding = Px(baseOverlayPadding)
 	OverlayMargin = Px(baseOverlayMargin)
-	PauseMenuMinWidth = Px(basePauseMinWidth)
-	PauseMenuMaxWidth = Px(basePauseMaxWidth)
-	PauseMenuMinBtnHeight = Px(basePauseMinBtnH)
-	PauseMenuMaxBtnHeight = Px(basePauseMaxBtnH)
 	ListMinTitleWidth = Px(baseListMinTitleWidth)
 	ListRowHeight = Px(baseListRowHeight)
 	ListHeaderHeight = Px(baseListHeaderHeight)
 	IconCardTextHeight = Px(baseIconCardTextHeight)
-	AchievementOverlayWidth = Px(baseAchievementOverlayW)
-	AchievementOverlayPadding = Px(baseAchievementOverlayPad)
 	SettingsRowHeight = Px(baseSettingsRowHeight)
 	EstimatedViewportHeight = Px(baseEstimatedViewportHeight)
 	ListColGenre = Px(baseListColGenre)
@@ -344,10 +335,9 @@ func applyScale() {
 	ListColLastPlayed = Px(baseListColLastPlayed)
 	ListColFavorite = Px(baseListColFavorite)
 
-	// Badge and row use dampened scaling so they don't grow disproportionately.
+	// The badge uses dampened scaling so it doesn't grow disproportionately.
 	// (1 + windowScale) / 2 grows slower than text: at 2x it's only 1.5x.
 	badgeScale := (1 + windowScale) / 2 * dpiScale
-	AchievementRowHeight = int(baseAchievementRowHeight * badgeScale)
 	AchievementBadgeSize = int(baseAchievementBadgeSize * badgeScale)
 
 	// Replace font faces in-place rather than nil-ing them. Existing widgets hold

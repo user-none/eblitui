@@ -9,6 +9,7 @@
 package gamecheats
 
 import (
+	"io/fs"
 	"slices"
 	"strings"
 
@@ -47,6 +48,17 @@ func SelectedTarget(g *storage.GameEntry) Target {
 		return TargetAt(g, true, g.SelectedDiscIndex())
 	}
 	return TargetAt(g, false, g.SelectedCartIndex())
+}
+
+// GameCodes returns the button codes and passwords for the build t from the
+// cheat files in db, as in the Set that Load returns. A nil db, or one with
+// no file for the game, gives none.
+func GameCodes(t Target, db fs.FS) ([]content.ButtonCode, []content.PasswordList) {
+	gc, ok := content.ReadGameCheats(db, t.Key)
+	if !ok {
+		return nil, nil
+	}
+	return buttonCodes(gc, t), passwordLists(gc, t)
 }
 
 // matches reports whether filter f picks the build t: IDs is empty or

@@ -180,18 +180,15 @@ func TestSetWindowScale(t *testing.T) {
 
 	// Save original values
 	origListRowHeight := ListRowHeight
-	origAchievementRowHeight := AchievementRowHeight
 	origAchievementBadgeSize := AchievementBadgeSize
-	origAchievementOverlayWidth := AchievementOverlayWidth
-	origAchievementOverlayPadding := AchievementOverlayPadding
 
 	// At scale 1.0 values match the base constants
 	SetWindowScale(1.0)
 	if ListRowHeight != 40 {
 		t.Errorf("at 1x, ListRowHeight = %d, want 40", ListRowHeight)
 	}
-	if AchievementRowHeight != 92 {
-		t.Errorf("at 1x, AchievementRowHeight = %d, want 92", AchievementRowHeight)
+	if AchievementBadgeSize != 56 {
+		t.Errorf("at 1x, AchievementBadgeSize = %d, want 56", AchievementBadgeSize)
 	}
 	if DefaultPadding != 16 {
 		t.Errorf("at 1x, DefaultPadding = %d, want 16", DefaultPadding)
@@ -208,17 +205,8 @@ func TestSetWindowScale(t *testing.T) {
 	if DefaultPadding != 32 {
 		t.Errorf("at 2x, DefaultPadding = %d, want 32", DefaultPadding)
 	}
-	if AchievementRowHeight != 138 {
-		t.Errorf("at 2x, AchievementRowHeight = %d, want 138", AchievementRowHeight)
-	}
 	if AchievementBadgeSize != 84 {
 		t.Errorf("at 2x, AchievementBadgeSize = %d, want 84", AchievementBadgeSize)
-	}
-	if AchievementOverlayWidth != 1000 {
-		t.Errorf("at 2x, AchievementOverlayWidth = %d, want 1000", AchievementOverlayWidth)
-	}
-	if AchievementOverlayPadding != 32 {
-		t.Errorf("at 2x, AchievementOverlayPadding = %d, want 32", AchievementOverlayPadding)
 	}
 	if fontSize() != 28.0 {
 		t.Errorf("font size at 2x = %f, want 28.0", fontSize())
@@ -251,17 +239,8 @@ func TestSetWindowScale(t *testing.T) {
 	if ListRowHeight != origListRowHeight {
 		t.Errorf("after restore, ListRowHeight = %d, want %d", ListRowHeight, origListRowHeight)
 	}
-	if AchievementRowHeight != origAchievementRowHeight {
-		t.Errorf("after restore, AchievementRowHeight = %d, want %d", AchievementRowHeight, origAchievementRowHeight)
-	}
 	if AchievementBadgeSize != origAchievementBadgeSize {
 		t.Errorf("after restore, AchievementBadgeSize = %d, want %d", AchievementBadgeSize, origAchievementBadgeSize)
-	}
-	if AchievementOverlayWidth != origAchievementOverlayWidth {
-		t.Errorf("after restore, AchievementOverlayWidth = %d, want %d", AchievementOverlayWidth, origAchievementOverlayWidth)
-	}
-	if AchievementOverlayPadding != origAchievementOverlayPadding {
-		t.Errorf("after restore, AchievementOverlayPadding = %d, want %d", AchievementOverlayPadding, origAchievementOverlayPadding)
 	}
 }
 
@@ -398,9 +377,6 @@ func TestSetDPIScale(t *testing.T) {
 	if IconMinCardWidth != 400 {
 		t.Errorf("IconMinCardWidth at 2x = %d, want 400", IconMinCardWidth)
 	}
-	if AchievementRowSpacing != 8 {
-		t.Errorf("AchievementRowSpacing at 2x = %d, want 8", AchievementRowSpacing)
-	}
 
 	// ListRowHeight = int(40 * 1.0 * 2.0) = 80
 	if ListRowHeight != 80 {
@@ -468,24 +444,6 @@ func TestSetDPIScaleNewVars(t *testing.T) {
 	if OverlayMargin != 16 {
 		t.Errorf("OverlayMargin at 2x = %d, want 16", OverlayMargin)
 	}
-	if PauseMenuMinWidth != 300 {
-		t.Errorf("PauseMenuMinWidth at 2x = %d, want 300", PauseMenuMinWidth)
-	}
-	if PauseMenuMaxWidth != 700 {
-		t.Errorf("PauseMenuMaxWidth at 2x = %d, want 700", PauseMenuMaxWidth)
-	}
-	if PauseMenuMinBtnHeight != 80 {
-		t.Errorf("PauseMenuMinBtnHeight at 2x = %d, want 80", PauseMenuMinBtnHeight)
-	}
-	if PauseMenuMaxBtnHeight != 120 {
-		t.Errorf("PauseMenuMaxBtnHeight at 2x = %d, want 120", PauseMenuMaxBtnHeight)
-	}
-	if AchievementPanelMargin != 80 {
-		t.Errorf("AchievementPanelMargin at 2x = %d, want 80", AchievementPanelMargin)
-	}
-	if AchievementMinPanelHeight != 400 {
-		t.Errorf("AchievementMinPanelHeight at 2x = %d, want 400", AchievementMinPanelHeight)
-	}
 	if AchievementNotifyMargin != 40 {
 		t.Errorf("AchievementNotifyMargin at 2x = %d, want 40", AchievementNotifyMargin)
 	}
@@ -500,9 +458,6 @@ func TestSetDPIScaleNewVars(t *testing.T) {
 	SetDPIScale(1.0)
 	if OverlayPadding != 12 {
 		t.Errorf("OverlayPadding after restore = %d, want 12", OverlayPadding)
-	}
-	if PauseMenuMinWidth != 150 {
-		t.Errorf("PauseMenuMinWidth after restore = %d, want 150", PauseMenuMinWidth)
 	}
 }
 

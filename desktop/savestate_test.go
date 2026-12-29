@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -129,6 +130,89 @@ func TestNextPreviousSlotRoundTrip(t *testing.T) {
 	}
 	if m.GetCurrentSlot() != 0 {
 		t.Errorf("expected slot 0 after round trip, got %d", m.GetCurrentSlot())
+	}
+}
+
+// TestSelectSlot tests that a chosen slot is kept for the game's next run
+// and that a slot out of range changes nothing
+func TestSelectSlot(t *testing.T) {
+	useTempDataDir(t)
+	m := NewSaveStateManager(nil)
+	m.SetGame("game", storage.SaveLocation{})
+	m.SelectSlot(6)
+	for _, slot := range []int{-1, saveSlots} {
+		m.SelectSlot(slot)
+		if m.GetCurrentSlot() != 6 {
+			t.Errorf("slot = %d after selecting %d, want 6", m.GetCurrentSlot(), slot)
+		}
+	}
+	next := NewSaveStateManager(nil)
+	next.SetGame("game", storage.SaveLocation{})
+	if next.GetCurrentSlot() != 6 {
+		t.Errorf("slot = %d in the next run, want 6", next.GetCurrentSlot())
+	}
+}
+
+// damagedCore cannot save its state or load any
+type damagedCore struct{}
+
+func (damagedCore) Serialize() ([]byte, error) { return nil, errors.New("no state") }
+func (damagedCore) Deserialize([]byte) error   { return errors.New("damaged") }
+
+// TestSaveStateMessages tests what is shown for each result of a save and a
+// load
+func TestSaveStateMessages(t *testing.T) {
+	dir := t.TempDir()
+	good := fakeSaveCore{state: []byte("state")}
+	n := NewNotification()
+	m := NewSaveStateManager(n)
+	m.gameID, m.loc.Dir = "game", dir
+
+	// A file where the folder should be, so that it cannot be written
+	blocked := filepath.Join(dir, "file")
+	if err := os.WriteFile(blocked, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		dir  string
+		run  func() error
+		want string
+		ok   bool
+	}{
+		{"load with no save", dir, func() error { return m.Load(good) }, "No save in slot 0", false},
+		{"save", dir, func() error { return m.Save(good) }, "State saved to slot 0", true},
+		{"load", dir, func() error { return m.Load(good) }, "State loaded", true},
+		{"damaged state", dir, func() error { return m.Load(damagedCore{}) }, "Failed to load state", false},
+		{"state not made", dir, func() error { return m.Save(damagedCore{}) }, "Failed to save state", false},
+		{"file not written", blocked, func() error { return m.Save(good) }, "Failed to save state", false},
+		{"no save location", "", func() error { return m.Save(good) }, "Failed to save state", false},
+	}
+	for _, tt := range tests {
+		m.loc.Dir = tt.dir
+		n.Clear()
+		if err := tt.run(); (err == nil) != tt.ok {
+			t.Errorf("%s: error %v", tt.name, err)
+		}
+		if n.message != tt.want {
+			t.Errorf("%s: shows %q, want %q", tt.name, n.message, tt.want)
+		}
+	}
+}
+
+func TestSetGameInvalidSlot(t *testing.T) {
+	useTempDataDir(t)
+	for _, slot := range []int{-1, saveSlots, 99} {
+		settings := &storage.GameSettingsFile{}
+		settings.SaveStates.Slot = slot
+		if err := storage.SaveGameSettings("game", settings); err != nil {
+			t.Fatal(err)
+		}
+		m := NewSaveStateManager(nil)
+		m.SetGame("game", storage.SaveLocation{})
+		if m.GetCurrentSlot() != 0 {
+			t.Errorf("slot = %d for %d in the settings, want 0", m.GetCurrentSlot(), slot)
+		}
 	}
 }
 

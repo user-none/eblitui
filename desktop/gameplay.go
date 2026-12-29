@@ -20,6 +20,7 @@ import (
 	"github.com/user-none/eblitui/desktop/cheats"
 	"github.com/user-none/eblitui/desktop/content"
 	"github.com/user-none/eblitui/desktop/gamecheats"
+	"github.com/user-none/eblitui/desktop/screens"
 	"github.com/user-none/eblitui/desktop/shader"
 	"github.com/user-none/eblitui/desktop/storage"
 	"github.com/user-none/eblitui/desktop/style"
@@ -82,9 +83,6 @@ type GameplayManager struct {
 	// every held input is released, so nothing from the menu interaction leaks
 	// into the game on the following frames.
 	resumeInputGuard bool
-
-	// Achievement overlay
-	achievementOverlay *AchievementOverlay
 
 	// Play time tracking
 	playTime PlayTimeTracker
@@ -195,29 +193,36 @@ func NewGameplayManager(
 		onExitApp:          onExitApp,
 	}
 
-	// Initialize pause menu with callbacks
-	gm.pauseMenu = NewPauseMenu(
-		func() { // onResume
-			gm.Resume()
-		},
-		func() { // onLibrary
-			gm.Exit(true)
-			if gm.onExitToLibrary != nil {
-				gm.onExitToLibrary()
+	// Initialize pause menu. A nil manager must not become a non-nil
+	// interface.
+	var pauseAchievements screens.PauseAchievements
+	if achievementManager != nil {
+		pauseAchievements = achievementManager
+	}
+	gm.pauseMenu = NewPauseMenu(screens.PauseActions{
+		Resume:     gm.Resume,
+		Library:    func() { gm.leave(gm.onExitToLibrary) },
+		Exit:       func() { gm.leave(gm.onExitApp) },
+		Slot:       saveStateManager.GetCurrentSlot,
+		SelectSlot: saveStateManager.SelectSlot,
+		SaveState:  gm.saveState,
+		LoadState: func() {
+			if gm.loadState() {
+				gm.Resume()
 			}
 		},
-		func() { // onExit
-			gm.Exit(true)
-			if gm.onExitApp != nil {
-				gm.onExitApp()
-			}
-		},
-	)
-
-	// Initialize achievement overlay
-	gm.achievementOverlay = NewAchievementOverlay(achievementManager)
+	}, pauseAchievements)
 
 	return gm
+}
+
+// leave ends the game from the pause menu, then calls next, which may be nil
+func (gm *GameplayManager) leave(next func()) {
+	gm.pauseMenu.Hide()
+	gm.Exit(true)
+	if next != nil {
+		next()
+	}
 }
 
 // IsPlaying returns true if a game is currently being played
@@ -270,13 +275,12 @@ type gameLaunch struct {
 	disc    *romloader.Disc // the open disc, for a disc game
 	romData []byte          // the ROM as loaded, for a cartridge game's achievements hash; nil after it
 
-	achievements bool // the game is loaded in the achievements manager
-
 	framePacer   *framePacer
 	audioPlayer  *AudioPlayer
-	resumeFailed bool           // the resume state was asked for and did not load
-	rumbleEngine *rumble.Engine // nil when the game has no rumble or rumble is off
-	cheatEngine  *CheatEngine   // nil when no cheats are on
+	resumeFailed bool              // the resume state was asked for and did not load
+	rumbleEngine *rumble.Engine    // nil when the game has no rumble or rumble is off
+	cheatEngine  *CheatEngine      // nil when no cheats are on
+	pauseGame    screens.PauseGame // what the pause menu shows for the game
 
 	result chan *launchFailure // nil once the emulator is started
 	begin  chan bool           // true to run frames, false to exit
@@ -548,6 +552,14 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 		l.cheatEngine = gm.loadCheats(l, emu)
 	}
 
+	// What the pause menu shows for the game
+	if gm.cheatSystem != 0 {
+		l.pauseGame.Buttons, l.pauseGame.Passwords = gamecheats.GameCodes(l.fileTarget(gm.systemInfo.Disc), gm.cheatFiles)
+	}
+	if _, ok := emu.(coreif.SaveStater); ok {
+		l.pauseGame.SaveSlots = saveSlots
+	}
+
 	// Starting the emulator and loading the game's achievements can be the
 	// longest steps, so each is skipped when the launch is no longer wanted.
 	// While the emulator starts, the loading screen shows the core's own
@@ -563,7 +575,7 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 	if l.stopRequested() {
 		return &launchFailure{message: "Launch stopped"}
 	}
-	l.achievements = gm.loadAchievements(l)
+	gm.loadAchievements(l)
 	// The ROM was kept only for the achievements hash
 	l.romData = nil
 
@@ -634,14 +646,13 @@ func (l *gameLaunch) stopRequested() bool {
 }
 
 // loadAchievements loads the game of a launch into the achievements manager
-// when achievements are enabled and the user is logged in, and reports
-// whether it loaded. Loading hashes the game's content and waits on the
-// server. It runs on the emulation goroutine, after the emulator is started
-// and before any frame.
-func (gm *GameplayManager) loadAchievements(l *gameLaunch) bool {
+// when achievements are enabled and the user is logged in. Loading hashes
+// the game's content and waits on the server. It runs on the emulation
+// goroutine, after the emulator is started and before any frame.
+func (gm *GameplayManager) loadAchievements(l *gameLaunch) {
 	am := gm.achievementManager
 	if am == nil || !am.IsEnabled() || !am.IsLoggedIn() {
-		return false
+		return
 	}
 	l.setStage("Loading achievements")
 
@@ -666,9 +677,7 @@ func (gm *GameplayManager) loadAchievements(l *gameLaunch) bool {
 	}
 	if err != nil {
 		log.Printf("Failed to load achievements: %v", err)
-		return false
 	}
-	return true
 }
 
 // finishLaunch takes over the started emulator of a launch and what the
@@ -749,11 +758,7 @@ func (gm *GameplayManager) finishLaunch(l *gameLaunch) {
 
 	// Initialize pause menu
 	gm.pauseMenu.Hide()
-
-	// Initialize the overlay for the achievements loaded with the game
-	if l.achievements {
-		gm.achievementOverlay.InitForGame()
-	}
+	gm.pauseMenu.SetGame(l.pauseGame)
 
 	// Let the emulation goroutine run frames
 	gm.pending = nil
@@ -913,50 +918,38 @@ func (gm *GameplayManager) Update() (pauseMenuOpened bool, err error) {
 		return false, nil
 	}
 
-	// Check for Tab key to toggle achievement overlay
-	if inpututil.IsKeyJustPressed(ebiten.KeyTab) && !gm.pauseMenu.IsVisible() {
-		if gm.achievementOverlay.IsVisible() {
-			gm.resumeFromAchievementOverlay()
-		} else if gm.achievementManager != nil && gm.achievementManager.IsGameLoaded() {
-			gm.emuControl.RequestPause()
-			gm.achievementOverlay.Show()
-			gm.pausePlayTimeTracking()
+	// Tab opens the pause menu on the achievements, and closes it there
+	if inpututil.IsKeyJustPressed(ebiten.KeyTab) && gm.pauseMenu.HasTab(screens.PauseTabAchievements) {
+		switch {
+		case !gm.pauseMenu.IsVisible():
+			gm.openPauseMenu(screens.PauseTabAchievements)
+			return true, nil
+		case gm.pauseMenu.Tab() == screens.PauseTabAchievements:
+			gm.Resume()
+			return false, nil
+		default:
+			gm.pauseMenu.Show(screens.PauseTabAchievements)
 		}
-	}
-
-	// Handle achievement overlay if visible. Navigation comes from the shared
-	// InputManager (keyboard, D-pad, and left analog stick), polled here only
-	// while the overlay is open so gameplay inputs are not consumed as UI input.
-	if gm.achievementOverlay.IsVisible() {
-		gm.achievementOverlay.Update(gm.inputManager.GetUINavigation())
-		if !gm.achievementOverlay.IsVisible() {
-			// Overlay closed itself (back/close input) - resume gameplay.
-			gm.resumeFromAchievementOverlay()
-		} else if gm.achievementManager != nil {
-			// Process achievement idle tasks while the overlay is shown.
-			gm.achievementManager.Idle()
-		}
-		return false, nil
 	}
 
 	// Check for pause menu toggle (ESC or Select button)
-	openPauseMenu := inpututil.IsKeyJustPressed(ebiten.KeyEscape)
+	togglePauseMenu := inpututil.IsKeyJustPressed(ebiten.KeyEscape)
 
 	// Check for Select button on gamepad
 	gamepadIDs := ebiten.AppendGamepadIDs(nil)
 	for _, id := range gamepadIDs {
 		if inpututil.IsStandardGamepadButtonJustPressed(id, ebiten.StandardGamepadButtonCenterLeft) {
-			openPauseMenu = true
+			togglePauseMenu = true
 			break
 		}
 	}
 
-	if openPauseMenu && !gm.pauseMenu.IsVisible() {
-		// Pause emulation goroutine, then open pause menu
-		gm.emuControl.RequestPause()
-		gm.triggerAutoSave()
-		gm.pauseMenu.Show()
-		gm.pausePlayTimeTracking()
+	if togglePauseMenu {
+		if gm.pauseMenu.IsVisible() {
+			gm.Resume()
+			return false, nil
+		}
+		gm.openPauseMenu(screens.PauseTabGame)
 		return true, nil
 	}
 
@@ -1086,11 +1079,6 @@ func (gm *GameplayManager) DrawPauseMenu(screen *ebiten.Image) {
 	gm.pauseMenu.Draw(screen)
 }
 
-// DrawAchievementOverlay draws the achievement overlay
-func (gm *GameplayManager) DrawAchievementOverlay(screen *ebiten.Image) {
-	gm.achievementOverlay.Draw(screen)
-}
-
 // DrawPerfOverlay draws the performance overlay when it is on.
 func (gm *GameplayManager) DrawPerfOverlay(screen *ebiten.Image) {
 	if gm.emulator == nil {
@@ -1104,19 +1092,20 @@ func (gm *GameplayManager) IsPaused() bool {
 	return gm.pauseMenu.IsVisible()
 }
 
+// openPauseMenu pauses the game and opens the pause menu on tab
+func (gm *GameplayManager) openPauseMenu(tab screens.PauseTab) {
+	gm.emuControl.RequestPause()
+	gm.triggerAutoSave()
+	gm.pauseMenu.Show(tab)
+	gm.pausePlayTimeTracking()
+	// A direction held in the game is taken as already pressed, so it does
+	// not move the focus as the menu opens
+	gm.inputManager.GetUINavigation()
+}
+
 // Resume resumes gameplay after the pause menu.
 func (gm *GameplayManager) Resume() {
 	gm.pauseMenu.Hide()
-	gm.emuControl.RequestResume()
-	gm.playTime.trackStart = time.Now().Unix()
-	gm.playTime.tracking = true
-	gm.resumeInputGuard = true
-}
-
-// resumeFromAchievementOverlay resumes gameplay after the achievement overlay,
-// whether it was closed by the Tab toggle or by its own back/close input.
-func (gm *GameplayManager) resumeFromAchievementOverlay() {
-	gm.achievementOverlay.Hide()
 	gm.emuControl.RequestResume()
 	gm.playTime.trackStart = time.Now().Unix()
 	gm.playTime.tracking = true
@@ -1192,8 +1181,7 @@ func (gm *GameplayManager) Exit(saveResume bool) {
 	gm.autoSaveReady = false
 	gm.turboAudioBuf = nil
 
-	// Reset achievement overlay and unload achievements
-	gm.achievementOverlay.Reset()
+	// Unload achievements
 	if gm.achievementManager != nil {
 		gm.achievementManager.UnloadGame()
 	}
@@ -1315,9 +1303,7 @@ func (gm *GameplayManager) handleSaveStateKeys() {
 	// F1 - Save to current slot
 	if inpututil.IsKeyJustPressed(ebiten.KeyF1) {
 		gm.emuControl.RequestPause()
-		if err := gm.saveStateManager.Save(gm.saveStater); err != nil {
-			log.Printf("Save state failed: %v", err)
-		}
+		gm.saveState()
 		gm.emuControl.RequestResume()
 	}
 
@@ -1333,26 +1319,41 @@ func (gm *GameplayManager) handleSaveStateKeys() {
 	// F3 - Load from current slot
 	if inpututil.IsKeyJustPressed(ebiten.KeyF3) {
 		gm.emuControl.RequestPause()
-		if err := gm.saveStateManager.Load(gm.saveStater); err != nil {
-			log.Printf("Load state failed: %v", err)
-		} else {
-			if gm.rewindBuffer != nil {
-				gm.rewindBuffer.Reset()
-			}
-			if gm.rumbleEngine != nil {
-				gm.rumbleEngine.Reset()
-			}
-			// Update shared framebuffer after load
-			gm.sharedFramebuffer.Update(
-				gm.emulator.GetFramebuffer(),
-				gm.emulator.GetFramebufferStride(),
-				gm.emulator.GetActiveHeight(),
-				gm.currentPAR(),
-			)
-			gm.audioPlayer.ClearQueue()
-		}
+		gm.loadState()
 		gm.emuControl.RequestResume()
 	}
+}
+
+// saveState saves to the current slot. The core must have save states and
+// the emulation goroutine must be paused.
+func (gm *GameplayManager) saveState() {
+	if err := gm.saveStateManager.Save(gm.saveStater); err != nil {
+		log.Printf("Save state failed: %v", err)
+	}
+}
+
+// loadState loads the current slot and reports whether it did. The core
+// must have save states and the emulation goroutine must be paused.
+func (gm *GameplayManager) loadState() bool {
+	if err := gm.saveStateManager.Load(gm.saveStater); err != nil {
+		log.Printf("Load state failed: %v", err)
+		return false
+	}
+	if gm.rewindBuffer != nil {
+		gm.rewindBuffer.Reset()
+	}
+	if gm.rumbleEngine != nil {
+		gm.rumbleEngine.Reset()
+	}
+	// Update shared framebuffer after load
+	gm.sharedFramebuffer.Update(
+		gm.emulator.GetFramebuffer(),
+		gm.emulator.GetFramebufferStride(),
+		gm.emulator.GetActiveHeight(),
+		gm.currentPAR(),
+	)
+	gm.audioPlayer.ClearQueue()
+	return true
 }
 
 // triggerAutoSave saves the emulator state to disk.

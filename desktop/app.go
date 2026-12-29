@@ -833,8 +833,11 @@ func (a *App) Update() error {
 		// Without this, the handler's LastLeftMouseButtonPressed goes stale
 		// (never updated while UI.Update is not called), causing phantom
 		// "just pressed" events on the first UI frame after exiting gameplay.
-		ebitenuiInput.Update()
-		ebitenuiInput.AfterUpdate()
+		// The pause menu does it itself while it is open.
+		if !a.gameplay.IsPaused() {
+			ebitenuiInput.Update()
+			ebitenuiInput.AfterUpdate()
+		}
 		_, err := a.gameplay.Update()
 		return err
 	case StateLoading:
@@ -901,11 +904,7 @@ func (a *App) Update() error {
 		if a.activationGuard {
 			ebitenuiInput.Update()
 			ebitenuiInput.AfterUpdate()
-			if !ebiten.IsKeyPressed(ebiten.KeyEnter) &&
-				!ebiten.IsKeyPressed(ebiten.KeySpace) &&
-				!ebiten.IsMouseButtonPressed(ebiten.MouseButtonLeft) {
-				a.activationGuard = false
-			}
+			a.activationGuard = activationHeld()
 			return nil
 		}
 
@@ -1240,7 +1239,6 @@ func (a *App) Draw(screen *ebiten.Image) {
 		case StatePlaying:
 			picture = a.gameplay.Draw(screen)
 			a.gameplay.DrawPauseMenu(screen)
-			a.gameplay.DrawAchievementOverlay(screen)
 			a.gameplay.DrawPerfOverlay(screen)
 		default:
 			a.ui.Draw(screen)
@@ -1269,10 +1267,9 @@ func (a *App) Draw(screen *ebiten.Image) {
 			return
 		}
 
-		// For StatePlaying: draw pause menu and achievement overlay after effects (so shaders apply to them)
+		// For StatePlaying: draw pause menu after effects (so shaders apply to it)
 		if a.state == StatePlaying {
 			a.gameplay.DrawPauseMenu(processed)
-			a.gameplay.DrawAchievementOverlay(processed)
 			a.gameplay.DrawPerfOverlay(processed)
 		}
 
@@ -1366,10 +1363,9 @@ func (a *App) Layout(outsideWidth, outsideHeight int) (int, int) {
 // SwitchToLibrary transitions to the library screen
 func (a *App) SwitchToLibrary() {
 	a.notification.Clear()
-	// When exiting gameplay, the pause menu processes activation input on
-	// press (not release), so Enter/Space/mouse may still be held when the
-	// library screen first runs. Set a guard to suppress UI input processing
-	// until all activation inputs are released.
+	// When exiting gameplay with one input, another of Enter, Space and the
+	// mouse may be held when the library screen first runs. Set a guard to
+	// suppress UI input processing until all activation inputs are released.
 	if a.state == StatePlaying {
 		a.activationGuard = true
 	}
