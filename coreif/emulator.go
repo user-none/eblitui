@@ -120,7 +120,11 @@ type Resetter interface {
 	// and any hardware the button does not reach keep their contents, and
 	// games may depend on that. It is called between RunFrame calls, after
 	// Start.
-	Reset()
+	//
+	// It reports whether the console accepted the press. On some consoles
+	// a game can disable the button, for example while it writes a save.
+	// The press then resets nothing, though the game may still see it.
+	Reset() bool
 }
 
 // SaveStater enables save states, rewind, and auto-save.
