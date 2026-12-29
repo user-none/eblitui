@@ -8,41 +8,51 @@ import (
 	"github.com/user-none/eblitui/desktop/storage"
 )
 
-// fakeResetter counts the presses of the console's reset button
-type fakeResetter struct{ resets int }
+// fakeResetter counts the presses of the console's reset button, which it
+// accepts when accept is set
+type fakeResetter struct {
+	accept bool
+	resets int
+}
 
-func (f *fakeResetter) Reset() { f.resets++ }
+func (f *fakeResetter) Reset() bool {
+	f.resets++
+	return f.accept
+}
 
-// TestReset checks that a reset reaches the core once, drops the audio
-// queued before it, keeps the rewind states, and resumes the game
+// TestReset checks that a press reaches the core once, keeps the rewind
+// states, and resumes the game, and that the audio queued before it is
+// dropped only when the console accepted it
 func TestReset(t *testing.T) {
-	core := &fakeResetter{}
-	gm := &GameplayManager{
-		resetter:     core,
-		audioPlayer:  newTestAudioPlayer(60),
-		rewindBuffer: NewRewindBuffer(1, 1, 100),
-		emuControl:   NewEmuControl(),
-	}
-	gm.pauseMenu = NewPauseMenu(screens.PauseActions{}, nil)
-	gm.pauseMenu.Show(screens.PauseTabGame)
-	gm.audioPlayer.QueueSamples(nil)
-	if err := gm.rewindBuffer.Capture(&rewindMockSaveStater{}); err != nil {
-		t.Fatal(err)
-	}
+	for _, accept := range []bool{true, false} {
+		core := &fakeResetter{accept: accept}
+		gm := &GameplayManager{
+			resetter:     core,
+			audioPlayer:  newTestAudioPlayer(60),
+			rewindBuffer: NewRewindBuffer(1, 1, 100),
+			emuControl:   NewEmuControl(),
+		}
+		gm.pauseMenu = NewPauseMenu(screens.PauseActions{}, nil)
+		gm.pauseMenu.Show(screens.PauseTabGame)
+		gm.audioPlayer.QueueSamples(nil)
+		if err := gm.rewindBuffer.Capture(&rewindMockSaveStater{}); err != nil {
+			t.Fatal(err)
+		}
 
-	gm.reset()
+		gm.reset()
 
-	if core.resets != 1 {
-		t.Errorf("the core was reset %d times, want 1", core.resets)
-	}
-	if n := gm.audioPlayer.Buffered(); n != 0 {
-		t.Errorf("%d bytes of audio queued after the reset, want 0", n)
-	}
-	if n := gm.rewindBuffer.Count(); n != 1 {
-		t.Errorf("%d rewind states after the reset, want 1", n)
-	}
-	if gm.pauseMenu.IsVisible() || !gm.resumeInputGuard {
-		t.Errorf("menu open %v and input guard %v, want the game resumed", gm.pauseMenu.IsVisible(), gm.resumeInputGuard)
+		if core.resets != 1 {
+			t.Errorf("accept %v: the button was pressed %d times, want 1", accept, core.resets)
+		}
+		if dropped := gm.audioPlayer.Buffered() == 0; dropped != accept {
+			t.Errorf("accept %v: queued audio dropped = %v", accept, dropped)
+		}
+		if n := gm.rewindBuffer.Count(); n != 1 {
+			t.Errorf("accept %v: %d rewind states, want 1", accept, n)
+		}
+		if gm.pauseMenu.IsVisible() || !gm.resumeInputGuard {
+			t.Errorf("accept %v: menu open %v and input guard %v, want the game resumed", accept, gm.pauseMenu.IsVisible(), gm.resumeInputGuard)
+		}
 	}
 }
 

@@ -1363,16 +1363,18 @@ func (gm *GameplayManager) loadState() bool {
 
 // reset presses the console's reset button from the pause menu, then
 // resumes the game. The core must have one and the emulation goroutine must
-// be paused. The rewind states are kept, so a reset can be rewound.
+// be paused. The rewind states are kept, so a reset can be rewound. When
+// the console does not accept the press the game carries on as it was.
 func (gm *GameplayManager) reset() {
-	gm.resetter.Reset()
-	if gm.achievementManager != nil {
-		gm.achievementManager.Reset()
+	if gm.resetter.Reset() {
+		if gm.achievementManager != nil {
+			gm.achievementManager.Reset()
+		}
+		if gm.rumbleEngine != nil {
+			gm.rumbleEngine.Reset()
+		}
+		gm.audioPlayer.ClearQueue()
 	}
-	if gm.rumbleEngine != nil {
-		gm.rumbleEngine.Reset()
-	}
-	gm.audioPlayer.ClearQueue()
 	gm.Resume()
 }
 
