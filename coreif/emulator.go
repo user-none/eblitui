@@ -111,6 +111,18 @@ type StatusProvider interface {
 	StartProgress() Progress
 }
 
+// Resetter is an optional interface a core implements when its console has
+// a reset button. A core for a console without one does not implement it,
+// and the UI then offers no reset.
+type Resetter interface {
+	// Reset presses and releases the console's reset button. It does what
+	// the button does on the console, which is not a power cycle: memory
+	// and any hardware the button does not reach keep their contents, and
+	// games may depend on that. It is called between RunFrame calls, after
+	// Start.
+	Reset()
+}
+
 // SaveStater enables save states, rewind, and auto-save.
 type SaveStater interface {
 	// Serialize captures the complete emulator state.

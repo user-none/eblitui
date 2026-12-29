@@ -130,6 +130,16 @@ Contract:
   the `SetInput` buttons, as for a core without this interface, and
   `StickDpad` is 0.
 
+### Resetter (optional)
+
+Presses the console's reset button. A core implements it when its console
+has one; without it the UI offers no reset.
+
+- `Reset()` - Press and release the reset button. It does what the button
+  does on the console, which is not a power cycle: memory and any hardware
+  the button does not reach keep their contents, and games may depend on
+  that. Called between `RunFrame` calls, after `Start`.
+
 ### SaveStater (optional)
 
 Enables save states, rewind, and auto-save. Implement on the Emulator struct
