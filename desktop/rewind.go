@@ -100,7 +100,7 @@ func (rb *RewindBuffer) Rewind(emu coreif.Emulator, saveStater coreif.SaveStater
 	return true
 }
 
-// Reset clears the buffer. Call on game launch or save state load.
+// Reset clears the buffer. Call on game launch, save state load, or disc change.
 func (rb *RewindBuffer) Reset() {
 	rb.head = 0
 	rb.count = 0

@@ -485,6 +485,28 @@ func (m *Manager) Reset() {
 	m.client.Reset()
 }
 
+// ChangeDisc tells the library that the disc in the drive was changed to one
+// with hash (see ComputeGameHashFromDisc). The game's progress is kept. The
+// library may ask the server about the hash first, and a failure is only
+// logged. It does nothing when no game is loaded or hash is empty.
+func (m *Manager) ChangeDisc(hash string) {
+	if hash == "" || !m.IsGameLoaded() {
+		return
+	}
+	m.client.ChangeMedia(hash, func(result int, errorMessage string) {
+		if result != rcheevos.OK {
+			log.Printf("Failed to change the achievements' disc: %s", errorMessage)
+		}
+	})
+}
+
+// IsGameLoaded reports whether a game's achievements are loaded
+func (m *Manager) IsGameLoaded() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.gameLoaded
+}
+
 // UnloadGame unloads the current game
 func (m *Manager) UnloadGame() {
 	m.mu.Lock()

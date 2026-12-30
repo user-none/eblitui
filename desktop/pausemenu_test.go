@@ -3,6 +3,7 @@ package desktop
 import (
 	goimage "image"
 	"slices"
+	"strconv"
 	"testing"
 
 	ebitenuiInput "github.com/ebitenui/ebitenui/input"
@@ -29,6 +30,7 @@ func newPauseMenuTest() *pauseMenuTest {
 		Resume: do("resume"), Library: do("library"), Exit: do("exit"),
 		Slot: func() int { return m.slot }, SelectSlot: func(slot int) { m.slot = slot },
 		SaveState: do("save"), LoadState: do("load"), Reset: do("reset"),
+		ChangeDisc: func(index int) { m.did = append(m.did, "disc "+strconv.Itoa(index)) },
 	}, nil)
 	m.SetGame(screens.PauseGame{
 		Reset:     true,
@@ -188,6 +190,42 @@ func TestPauseMenuSaveStates(t *testing.T) {
 		m.step(nav)
 	}
 	if want := []string{"save", "load"}; !slices.Equal(m.did, want) {
+		t.Errorf("actions = %v, want %v", m.did, want)
+	}
+}
+
+// TestPauseMenuDiscs changes the disc with the gamepad: a disc takes two
+// presses in a row, and moving down a long list scrolls to the focused disc
+func TestPauseMenuDiscs(t *testing.T) {
+	up, down := UINavigation{Direction: types.DirUp}, UINavigation{Direction: types.DirDown}
+	activate := UINavigation{Activate: true}
+	discs := make([]screens.PauseDisc, 30)
+	for i := range discs {
+		discs[i] = screens.PauseDisc{Index: i + 2, Label: "Disc " + strconv.Itoa(i+1)}
+	}
+	m := newPauseMenuTest()
+	m.SetGame(screens.PauseGame{Discs: discs})
+	m.open(screens.PauseTabDiscs)
+	for _, nav := range []UINavigation{activate, down, activate, up, down, activate} {
+		m.step(nav)
+	}
+	if len(m.did) != 0 {
+		t.Fatalf("did %v before two presses in a row", m.did)
+	}
+	m.step(activate)
+	if want := []string{"disc 3"}; !slices.Equal(m.did, want) {
+		t.Fatalf("actions = %v, want %v", m.did, want)
+	}
+	for range len(discs) {
+		m.step(down)
+	}
+	last := m.ui.GetFocusedWidget().GetWidget().Rect
+	if view := goimage.Rect(0, 0, 900, 650); !last.In(view) {
+		t.Errorf("the focused disc is at %v, outside the window", last)
+	}
+	m.step(activate)
+	m.step(activate)
+	if want := []string{"disc 3", "disc 31"}; !slices.Equal(m.did, want) {
 		t.Errorf("actions = %v, want %v", m.did, want)
 	}
 }

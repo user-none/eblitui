@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+
+	"github.com/user-none/eblitui/desktop/content"
 )
 
 var appName string
@@ -260,6 +262,53 @@ func (g *GameEntry) SaveLocation(disc bool, i int) (SaveLocation, error) {
 		loc.SavePath = filepath.Join(loc.Dir, cartSaveName)
 	}
 	return loc, nil
+}
+
+// ChangeDiscs returns the indexes of the discs the running disc at index
+// current can be changed to: the other discs of its release in md, the entry's
+// metadata (see otherDisc), the first file of each. They have its game ID,
+// since a grouped build is another game to its saves and cheats, and the same
+// internal memory file, since the memory in use is saved to it after the
+// change.
+func (g *GameEntry) ChangeDiscs(md content.GameMetadata, current int) []int {
+	loc, err := g.SaveLocation(true, current)
+	if err != nil {
+		return nil
+	}
+	var out []int
+	listed := map[int]bool{} // by disc number
+	for i := range g.Discs {
+		if i == current || g.FileID(true, i) != g.FileID(true, current) {
+			continue
+		}
+		number, ok := otherDisc(md, g.Discs[current], g.Discs[i])
+		if !ok || listed[number] {
+			continue
+		}
+		if l, err := g.SaveLocation(true, i); err == nil && l.SavePath == loc.SavePath {
+			listed[number] = true
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// otherDisc returns the disc number of d and true when it is another disc of
+// the game running is a disc of: a release in md has both with different
+// numbers, so they have the same regions and version. When md has neither,
+// such as the discs of a translation, their own numbers have to differ. A disc
+// md has and one it does not have are not of the same version.
+func otherDisc(md content.GameMetadata, running, d GameDisc) (int, bool) {
+	known := false
+	for _, r := range md.Releases {
+		from, fromOK := r.Disc(running.CRC32, running.Index+1)
+		to, toOK := r.Disc(d.CRC32, d.Index+1)
+		if fromOK && toOK && from.DiscNumber != to.DiscNumber {
+			return to.DiscNumber, true
+		}
+		known = known || fromOK || toOK
+	}
+	return d.Index + 1, !known && d.Index != running.Index
 }
 
 // SelectedSaveLocation returns where the saves of the entry's selected

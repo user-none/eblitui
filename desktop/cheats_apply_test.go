@@ -231,9 +231,9 @@ type romEmulator struct {
 	cheatROM
 }
 
-// cartLaunch returns a launch of the one cartridge of the game key
-func cartLaunch(key string) *gameLaunch {
-	return &gameLaunch{gameID: key, game: &storage.GameEntry{GameID: key, Carts: []storage.GameCart{{File: "game.bin"}}}}
+// cartEntry returns an entry of the game key with one cartridge
+func cartEntry(key string) *storage.GameEntry {
+	return &storage.GameEntry{GameID: key, Carts: []storage.GameCart{{File: "game.bin"}}}
 }
 
 // cheatFile returns a file system holding gc as the cheat file of the
@@ -265,7 +265,7 @@ func TestLoadCheatsWritesROMAndKeepsRAM(t *testing.T) {
 	}
 	emu := &romEmulator{cheatROM: cheatROM{rom: make([]byte, 0x400)}}
 
-	engine := gm.loadCheats(cartLaunch("MK-1079-00"), emu)
+	engine := gm.loadCheats(cartEntry("MK-1079-00"), 0, emu)
 
 	// Custom cheats are written first, so the database cheat wins
 	if emu.rom[0x200] != 0x4E || emu.rom[0x201] != 0x71 {
@@ -297,7 +297,7 @@ func TestLoadCheatsAppliesRequiredMasterCode(t *testing.T) {
 	}
 
 	emu := &romEmulator{cheatROM: cheatROM{rom: make([]byte, 0x400)}}
-	gm.loadCheats(cartLaunch("T-83096-00"), emu)
+	gm.loadCheats(cartEntry("T-83096-00"), 0, emu)
 	if emu.rom[0x200] != 0x60 || emu.rom[0x201] != 0x02 || emu.rom[0x300] != 0x4E {
 		t.Errorf("ROM cheat on: master %02X%02X, cheat %02X; want 6002 and 4E", emu.rom[0x200], emu.rom[0x201], emu.rom[0x300])
 	}
@@ -308,7 +308,7 @@ func TestLoadCheatsAppliesRequiredMasterCode(t *testing.T) {
 		t.Fatalf("SaveGameSettings: %v", err)
 	}
 	emu = &romEmulator{cheatROM: cheatROM{rom: make([]byte, 0x400)}}
-	if e := gm.loadCheats(cartLaunch("T-83096-00"), emu); e == nil {
+	if e := gm.loadCheats(cartEntry("T-83096-00"), 0, emu); e == nil {
 		t.Fatal("RAM cheat on: no engine")
 	}
 	if emu.rom[0x200] != 0 || emu.rom[0x201] != 0 {

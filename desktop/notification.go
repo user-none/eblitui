@@ -170,11 +170,13 @@ func (n *Notification) drawDefaultWithData(screen *ebiten.Image, message string)
 	screenWidth := bounds.Dx()
 	screenHeight := bounds.Dy()
 
+	// Fit the text, which can hold a file name, in the screen
+	padding := style.OverlayPadding
+	maxWidth := float64(screenWidth - (style.OverlayMargin+padding)*2)
+	message, _ = style.TruncateToWidth(message, *style.FontFace(), maxWidth)
+
 	// Calculate text size
 	textWidth, textHeight := text.Measure(message, *style.FontFace(), 0)
-
-	// Padding
-	padding := style.OverlayPadding
 	bgWidth := int(textWidth) + padding*2
 	bgHeight := int(textHeight) + padding*2
 

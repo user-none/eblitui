@@ -289,19 +289,9 @@ func (o *OverviewSection) Build(focus types.FocusManager) *widget.Container {
 	// when its file is missing. With no prior selection the first row is
 	// selected by default.
 	if len(o.game.Discs) > 1 && !o.files.Missing {
-		// A row whose disc data the metadata lists by CRC-32 shows its
-		// release; any other row (unknown dump, translation, not hashed)
-		// shows its file name tags, as cartridges do
 		labels := make([]string, len(o.game.Discs))
 		for i, d := range o.game.Discs {
-			if label, ok := metadata.DiscLabel(md, d.CRC32, d.Index+1); ok {
-				labels[i] = label
-				continue
-			}
-			labels[i] = d.Name
-			if labels[i] == "" {
-				labels[i] = fmt.Sprintf("Disc %d", d.Index+1)
-			}
+			labels[i] = metadata.DiscRowLabel(md, d)
 		}
 		o.discKeys = o.addSelectionList(metadataContainer, focus, selectionList{
 			header:   "Discs",

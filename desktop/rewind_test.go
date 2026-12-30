@@ -30,8 +30,6 @@ func (rewindMockEmulator) GetAudioSamples() []int16              { return nil }
 func (rewindMockEmulator) SetInput(player int, buttons uint32)   {}
 func (rewindMockEmulator) GetTiming() coreif.Timing              { return coreif.Timing{} }
 func (rewindMockEmulator) SetOption(key string, value string)    {}
-func (rewindMockEmulator) SetRom(data []byte)                    {}
-func (rewindMockEmulator) SetDisc(disc coreif.DiscReader)        {}
 func (rewindMockEmulator) SetBIOS(key string, data []byte) error { return nil }
 func (rewindMockEmulator) Start()                                {}
 func (rewindMockEmulator) Close()                                {}

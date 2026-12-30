@@ -35,7 +35,8 @@ const (
 	pauseResetZone  = "pause-reset-row" // Exit and Reset, for a core that has a reset
 	pauseSlotsZone  = "pause-slots"     // the slot numbers
 	pauseStatesZone = "pause-states"    // Save and Load
-	pauseBarZone    = "pause-scrollbar" // the scroll bar of a list
+	pauseDiscsZone  = "pause-discs"     // the discs
+	pauseBarZone    = "pause-scrollbar" // the scroll bar of a list with nothing to select
 )
 
 // Focus keys of the pause menu
@@ -55,6 +56,7 @@ type PauseTab int
 const (
 	PauseTabGame         PauseTab = iota // resume, leaving the game, and reset
 	PauseTabStates                       // the save state slots
+	PauseTabDiscs                        // the discs the game can be changed to
 	PauseTabAchievements                 // the game's achievements
 	PauseTabCheats                       // the game's own button codes and passwords
 )
@@ -64,17 +66,25 @@ type PauseActions struct {
 	Resume     func()
 	Library    func()
 	Exit       func()
-	Slot       func() int     // the current save state slot
-	SelectSlot func(slot int) // makes slot the current one
-	SaveState  func()         // saves to the current slot
-	LoadState  func()         // loads the current slot
-	Reset      func()         // presses the console's reset button
+	Slot       func() int      // the current save state slot
+	SelectSlot func(slot int)  // makes slot the current one
+	SaveState  func()          // saves to the current slot
+	LoadState  func()          // loads the current slot
+	Reset      func()          // presses the console's reset button
+	ChangeDisc func(index int) // changes to the PauseDisc with index
+}
+
+// PauseDisc is a disc on the Discs tab
+type PauseDisc struct {
+	Index int // the disc's place in the game's library entry
+	Label string
 }
 
 // PauseGame is what the pause menu shows for the running game
 type PauseGame struct {
-	Reset     bool // the core has a reset button
-	SaveSlots int  // save state slots, 0 when the core has no save states
+	Reset     bool        // the core has a reset button
+	SaveSlots int         // save state slots, 0 when the core has no save states
+	Discs     []PauseDisc // the discs the game can be changed to
 	Buttons   []content.ButtonCode
 	Passwords []content.PasswordList
 }
@@ -91,7 +101,7 @@ type PauseScreen struct {
 	rebuild      func()            // asks for a Build after a change
 	game         PauseGame
 	tab          PauseTab             // the open tab
-	confirm      widgets.ConfirmPress // the two-press Reset
+	confirm      widgets.ConfirmPress // the two-press Reset and discs
 	badges       badgeImages
 }
 
@@ -154,6 +164,9 @@ func (s *PauseScreen) tabs() []pauseTab {
 	if s.game.SaveSlots > 0 {
 		tabs = append(tabs, pauseTab{PauseTabStates, "pause-tab-states", "Save States", slotKey(s.actions.Slot()), s.buildStates})
 	}
+	if len(s.game.Discs) > 0 {
+		tabs = append(tabs, pauseTab{PauseTabDiscs, "pause-tab-discs", "Discs", discKey(s.game.Discs[0].Index), s.buildDiscs})
+	}
 	if s.achievements != nil && len(s.achievements.GetCachedAchievements()) > 0 {
 		tabs = append(tabs, pauseTab{PauseTabAchievements, "pause-tab-achievements", "Achievements", pauseScrollBarKey, s.buildAchievements})
 	}
@@ -180,13 +193,22 @@ func (s *PauseScreen) FirstFocus() widget.Focuser {
 }
 
 // FindFocusInDirection returns the widget to focus from current in
-// direction, nil when there is nowhere to go. The lists hold nothing to
-// select, so Left from a list's scroll bar goes to the open tab.
+// direction, nil when there is nowhere to go. From the scroll bar of a list
+// with nothing to select, Left goes to the open tab.
 func (s *PauseScreen) FindFocusInDirection(current widget.Focuser, direction int) widget.Focuser {
-	if direction == types.DirLeft && s.scrollBarOf(current) != nil {
-		return s.target(s.openTab().key)
+	if tab := s.openTab(); direction == types.DirLeft && tab.first == pauseScrollBarKey && s.scrollBarOf(current) != nil {
+		return s.target(tab.key)
 	}
 	return s.BaseScreen.FindFocusInDirection(current, direction)
+}
+
+// EnsureFocusedVisible scrolls the open tab's list to show focused when it is
+// a button of the list
+func (s *PauseScreen) EnsureFocusedVisible(focused widget.Focuser) {
+	if focused == nil || s.scrollContainer == nil || !s.scrollContainer.Contains(focused.GetWidget()) {
+		return
+	}
+	s.BaseScreen.EnsureFocusedVisible(focused, nil)
 }
 
 // ScrollPage scrolls the open tab's list a page, down for a positive dir
@@ -418,12 +440,61 @@ func (s *PauseScreen) buildStates(open, _ int) widget.PreferredSizeLocateableWid
 	return centered(column)
 }
 
-// list creates a column of rows that scrolls
-func (s *PauseScreen) list(open int, rows *widget.Container) widget.PreferredSizeLocateableWidget {
+// discKey returns the focus key of a disc
+func discKey(index int) string {
+	return "pause-disc-" + strconv.Itoa(index)
+}
+
+// buildDiscs creates the Discs tab: a button for each disc, under a line
+// saying what a change can do. A disc takes two presses.
+func (s *PauseScreen) buildDiscs(open, width int) widget.PreferredSizeLocateableWidget {
+	rowWidth := widgets.PageRowWidth(width)
+	// Room for the text of the first press
+	labelWidth := float64(rowWidth-style.ButtonPaddingMedium*2) - style.MeasureWidth("Confirm ")
+
+	rows := listRows()
+	var keys []string
+	for _, d := range s.game.Discs {
+		label, _ := style.TruncateToWidth(d.Label, *style.FontFace(), labelWidth)
+		key := discKey(d.Index)
+		btn := s.confirm.Button(key, label, style.ButtonPaddingMedium, s, s.rebuild, func() { s.actions.ChangeDisc(d.Index) })
+		btn.GetWidget().MinWidth = rowWidth
+		rows.AddChild(btn)
+		s.RegisterFocusButton(key, btn)
+		keys = append(keys, key)
+	}
+	s.RegisterNavZone(pauseDiscsZone, types.NavZoneVertical, keys, 0)
+	view := s.scrollView(rows)
+	s.linkTabs(open, pauseDiscsZone, types.NavIndexFirst)
+
+	note := widgets.WrappedText("Some games restart when the disc is changed. Save first.", style.TextSecondary, width, 0)
+	return pageUnder(note, view)
+}
+
+// pageUnder creates a page of view, which takes the height left under header
+func pageUnder(header, view widget.PreferredSizeLocateableWidget) *widget.Container {
+	page := widget.NewContainer(widget.ContainerOpts.Layout(widget.NewGridLayout(
+		widget.GridLayoutOpts.Columns(1),
+		widget.GridLayoutOpts.Spacing(0, style.DefaultSpacing),
+		widget.GridLayoutOpts.Stretch([]bool{true}, []bool{false, true}),
+	)))
+	page.AddChild(header)
+	page.AddChild(view)
+	return page
+}
+
+// scrollView creates a column of rows that scrolls
+func (s *PauseScreen) scrollView(rows *widget.Container) widget.PreferredSizeLocateableWidget {
 	view, bar, wrapper := widgets.ScrollableContainer(widgets.PageScrollOpts(rows))
 	s.SetScrollContainer(view)
 	s.RegisterScrollBar(pauseScrollBarKey, view, bar)
 	s.RestoreScrollPosition()
+	return wrapper
+}
+
+// list creates a column of rows with nothing to select that scrolls
+func (s *PauseScreen) list(open int, rows *widget.Container) widget.PreferredSizeLocateableWidget {
+	wrapper := s.scrollView(rows)
 	s.RegisterNavZone(pauseBarZone, types.NavZoneVertical, []string{pauseScrollBarKey}, 0)
 	s.linkTabs(open, pauseBarZone, types.NavIndexFirst)
 	return wrapper

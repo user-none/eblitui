@@ -701,3 +701,23 @@ func TestDiscLabelCRC(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscRowLabel(t *testing.T) {
+	md := content.GameMetadata{Releases: []content.Release{
+		{Label: "Retail", Content: content.ContentFinal, Distribution: content.DistributionRetail, ID: "US-1", Regions: []string{"us"}, DiscCount: 2,
+			Media: []content.Media{{DiscNumber: 2, Total: &content.DiscTotal{CRC32: "22222222"}}}},
+	}}
+	for _, tt := range []struct {
+		name string
+		disc storage.GameDisc
+		want string
+	}{
+		{"metadata", storage.GameDisc{Index: 1, Name: "game (disc 2)", CRC32: "22222222"}, "Retail (USA) (Disc 2)"},
+		{"file name", storage.GameDisc{Index: 1, Name: "game (disc 2)", CRC32: "99999999"}, "game (disc 2)"},
+		{"neither", storage.GameDisc{Index: 1}, "Disc 2"},
+	} {
+		if got := DiscRowLabel(md, tt.disc); got != tt.want {
+			t.Errorf("%s: DiscRowLabel = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}

@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"testing"
 
+	"github.com/user-none/eblitui/desktop/content"
 	"github.com/user-none/eblitui/desktop/region"
 )
 
@@ -1319,5 +1321,71 @@ func TestGameSaveLocation(t *testing.T) {
 	bad := &GameEntry{GameID: "..", Carts: []GameCart{{ID: "T-1", CRC32: "89b744a3"}}}
 	if loc, err := bad.SaveLocation(false, 0); err == nil {
 		t.Errorf("unclean key location = %+v, want error", loc)
+	}
+}
+
+func TestChangeDiscs(t *testing.T) {
+	useTempDataDir(t)
+	release := func(crcs ...string) content.Release {
+		r := content.Release{DiscCount: len(crcs)}
+		for i, crc := range crcs {
+			r.Media = append(r.Media, content.Media{DiscNumber: i + 1, Total: &content.DiscTotal{CRC32: crc}})
+		}
+		return r
+	}
+	us := release("a0000001", "a0000002", "a0000003")
+	// A second pressing of the US disc 1
+	us.Media = append(us.Media, content.Media{DiscNumber: 1, Total: &content.DiscTotal{CRC32: "a0000011"}})
+	md := content.GameMetadata{Releases: []content.Release{
+		release("e0000001"), // a demo that is the EU disc 1
+		us,
+		release("e0000001", "e0000002"),
+		release("be7a0001"),
+	}}
+	const id = "MK-1"
+	disc := func(number int, id, crc string) GameDisc {
+		return GameDisc{Index: number - 1, ID: id, CRC32: crc}
+	}
+	for _, tt := range []struct {
+		name    string
+		discs   []GameDisc
+		current int
+		want    []int
+	}{
+		{"the other discs of the release",
+			[]GameDisc{disc(1, id, "a0000001"), disc(2, id, "a0000002"), disc(3, id, "a0000003")}, 1, []int{0, 2}},
+		{"two files of a one-disc game",
+			[]GameDisc{disc(1, id, "be7a0001"), disc(1, id, "be7a0001")}, 0, nil},
+		{"another region with the same game ID",
+			[]GameDisc{disc(1, id, "e0000001"), disc(2, id, "e0000002"), disc(1, id, "a0000001"), disc(2, id, "a0000002")}, 0, []int{1}},
+		{"a beta with the same game ID",
+			[]GameDisc{disc(1, id, "be7a0001"), disc(1, id, "a0000001"), disc(2, id, "a0000002")}, 2, []int{1}},
+		{"the running beta",
+			[]GameDisc{disc(1, id, "be7a0001"), disc(2, id, "a0000002")}, 0, nil},
+		{"two files and a pressing of the same disc",
+			[]GameDisc{disc(1, id, "a0000001"), disc(1, id, "a0000001"), disc(1, id, "a0000011"), disc(2, id, "a0000002")}, 3, []int{0}},
+		{"a second file of the running disc",
+			[]GameDisc{disc(1, id, "a0000001"), disc(1, id, "a0000011"), disc(2, id, "a0000002")}, 0, []int{2}},
+		{"the metadata's number over the header's",
+			[]GameDisc{disc(1, id, "a0000001"), disc(1, id, "a0000002")}, 0, []int{1}},
+		{"discs not in the metadata",
+			[]GameDisc{disc(1, id, "f0000001"), disc(2, id, "f0000002"), disc(2, id, "a0000002")}, 0, []int{1}},
+		{"discs not in the metadata with the same number",
+			[]GameDisc{disc(1, id, "f0000001"), disc(1, id, "f0000002")}, 0, nil},
+		{"discs without a CRC-32",
+			[]GameDisc{disc(1, id, ""), disc(2, id, "")}, 0, []int{1}},
+		{"another memory file",
+			[]GameDisc{disc(1, id, ""), disc(2, id, "f0000002")}, 0, nil},
+		{"a build with its own ID",
+			[]GameDisc{disc(1, id, "f0000001"), disc(2, "BETA", "f0000002")}, 0, nil},
+	} {
+		g := &GameEntry{GameID: "game", Discs: tt.discs}
+		if got := g.ChangeDiscs(md, tt.current); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: ChangeDiscs(%d) = %v, want %v", tt.name, tt.current, got, tt.want)
+		}
+	}
+	bad := &GameEntry{GameID: "../x", Discs: []GameDisc{disc(1, id, "f0000001"), disc(2, id, "f0000002")}}
+	if got := bad.ChangeDiscs(md, 0); got != nil {
+		t.Errorf("ChangeDiscs with an unclean key = %v, want none", got)
 	}
 }

@@ -170,13 +170,30 @@ The app is a state machine that transitions between screens:
 - Analog stick and trigger input for cores that accept it
 - Gamepad rumble/haptic feedback via .erumble rumble files
 - Pause menu, a window over the game with tabs: Game (resume, return to
-  library, exit, reset), Save States, Achievements, and Cheats
+  library, exit, reset), Save States, Discs, Achievements, and Cheats
 - Reset presses the console's reset button. It takes a second press to
   confirm, and is shown for a core that implements `coreif.Resetter`
 - A pause menu tab is shown only when the running game has something for
-  it: a core with save states, loaded achievements, and button codes or
-  passwords
+  it: a core with save states, another disc of the game, loaded
+  achievements, and button codes or passwords
 - Play time tracking per game
+
+### Changing Discs
+
+- The pause menu's Discs tab changes the disc while the game runs, as the
+  user does on the console. A disc takes a second press to confirm
+- The core has the drive open for a moment. A notification says so, and
+  nothing can be rewound until the disc is in
+- Some games go on with the new disc and some restart, as on the console
+- The new disc becomes the game's selected disc, and the save state slots and
+  the resume state are the new disc's. Rewind starts again
+- The tab lists the other discs of the running disc's release, so of the same
+  regions and version, one file for each disc. It is not shown for a game with
+  one disc. Discs the metadata does not have are told apart by game ID and disc
+  number. Discs added before the library stored CRC-32s may need a scan first
+- Achievements go on with the new disc and are not reset
+
+Requires the core to implement `coreif.DiscDrive`, as every disc core does.
 
 ### Save States
 
@@ -250,7 +267,7 @@ The detail screen's Cheats page lists a game's cheats with an On/Off
 toggle each, with the format of each cheat's codes (such as "Game Genie")
 next to its code. RAM cheats are applied between emulated frames through
 the core's memory interface. ROM cheats, such as Game Genie codes, are
-written once through `coreif.GameROM` after `SetRom` and before `Start`,
+written once through `coreif.GameROM` after `CartridgeSlot.SetRom` and before `Start`,
 so they are in place when the game starts.
 
 Database cheats come from the emulator's `Cheats` source, looked up by

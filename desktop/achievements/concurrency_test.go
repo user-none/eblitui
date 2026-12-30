@@ -131,3 +131,24 @@ func TestReadMemoryBigEndian(t *testing.T) {
 		t.Fatalf("read %d bytes %x", n, buf)
 	}
 }
+
+// TestChangeDiscNoCall checks that a disc change asks nothing of the library
+// with no game loaded or with no hash: the client would report it to the
+// server.
+func TestChangeDiscNoCall(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		loaded bool
+		hash   string
+	}{
+		{"no game", false, "0123456789abcdef0123456789abcdef"},
+		{"no hash", true, ""},
+	} {
+		// Without a client any call to the library panics
+		m := &Manager{gameLoaded: tt.loaded}
+		m.ChangeDisc(tt.hash)
+		if m.IsGameLoaded() != tt.loaded {
+			t.Errorf("%s: game loaded = %v after the change", tt.name, m.IsGameLoaded())
+		}
+	}
+}

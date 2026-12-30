@@ -12,6 +12,8 @@
 // may carry more, which decoding skips.
 package content
 
+import "strings"
+
 // AgeRating is one age rating of a title: the rating system, such as
 // "ESRB", and the rating code as printed, such as "K-A".
 type AgeRating struct {
@@ -160,6 +162,25 @@ type Release struct {
 	DiscCount    int            `json:"disc_count,omitempty"`
 	Media        []Media        `json:"media,omitempty"`
 	BoxText      []BoxText      `json:"box_text,omitempty"`
+}
+
+// Disc returns the release's disc whose data has the CRC-32 crc. Its
+// DiscNumber is disc when the release does not give it. ok is false when crc
+// is empty or the release has no such disc.
+func (r Release) Disc(crc string, disc int) (m Media, ok bool) {
+	if crc == "" {
+		return Media{}, false
+	}
+	for _, m := range r.Media {
+		if m.Total == nil || !strings.EqualFold(m.Total.CRC32, crc) {
+			continue
+		}
+		if m.DiscNumber == 0 {
+			m.DiscNumber = disc
+		}
+		return m, true
+	}
+	return Media{}, false
 }
 
 // ReleaseTitle is a release's title in one region and language: Language

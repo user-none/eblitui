@@ -172,40 +172,45 @@ var discTiers = []func(content.Release) bool{
 // translation, a modified or unknown dump, or a disc not hashed; the row
 // then shows its file name.
 func DiscLabel(md content.GameMetadata, crc string, disc int) (string, bool) {
-	if crc == "" {
-		return "", false
-	}
 	for _, keep := range discTiers {
 		for _, r := range md.Releases {
 			if !keep(r) {
 				continue
 			}
-			for _, m := range r.Media {
-				if m.Total == nil || !strings.EqualFold(m.Total.CRC32, crc) {
-					continue
-				}
-				n := m.DiscNumber
-				if n == 0 {
-					n = disc
-				}
-				label := r.Label
-				if r.Revision != "" && r.Revision != "Original" {
-					label += " - " + r.Revision
-				}
-				if len(r.Regions) > 0 {
-					label += " (" + region.MetadataNames(r.Regions) + ")"
-				}
-				if r.DiscCount > 1 && n > 0 {
-					label += fmt.Sprintf(" (Disc %d)", n)
-				}
-				if m.Variant != "" {
-					label += " (" + m.Variant + ")"
-				}
-				return label, true
+			m, ok := r.Disc(crc, disc)
+			if !ok {
+				continue
 			}
+			label := r.Label
+			if r.Revision != "" && r.Revision != "Original" {
+				label += " - " + r.Revision
+			}
+			if len(r.Regions) > 0 {
+				label += " (" + region.MetadataNames(r.Regions) + ")"
+			}
+			if r.DiscCount > 1 && m.DiscNumber > 0 {
+				label += fmt.Sprintf(" (Disc %d)", m.DiscNumber)
+			}
+			if m.Variant != "" {
+				label += " (" + m.Variant + ")"
+			}
+			return label, true
 		}
 	}
 	return "", false
+}
+
+// DiscRowLabel returns the text for a disc of a library entry with metadata
+// md: its release (see DiscLabel), else its file name, which keeps the tags of
+// an unknown dump, a translation or a disc not hashed, else its number.
+func DiscRowLabel(md content.GameMetadata, d storage.GameDisc) string {
+	if label, ok := DiscLabel(md, d.CRC32, d.Index+1); ok {
+		return label
+	}
+	if d.Name != "" {
+		return d.Name
+	}
+	return fmt.Sprintf("Disc %d", d.Index+1)
 }
 
 // Grouping returns the grouping of game IDs the metadata gives:

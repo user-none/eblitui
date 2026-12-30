@@ -12,6 +12,7 @@ import (
 	"github.com/user-none/eblitui/desktop/content"
 	"github.com/user-none/eblitui/desktop/gamecheats"
 	"github.com/user-none/eblitui/desktop/metadata"
+	"github.com/user-none/eblitui/desktop/storage"
 	"github.com/user-none/eblitui/rumble"
 )
 
@@ -23,13 +24,12 @@ type rumbleTarget struct {
 	disc int // 1-based disc number, 0 for a cartridge
 }
 
-// rumbleTarget returns the launched file for the rumble loader: its disc
-// for a disc system, with the header-reported disc number the scanner
-// stored, else its cartridge
-func (l *gameLaunch) rumbleTarget(disc bool) rumbleTarget {
-	t := rumbleTarget{Target: l.fileTarget(disc)}
-	if disc && l.discIndex >= 0 && l.discIndex < len(l.game.Discs) {
-		t.disc = l.game.Discs[l.discIndex].Index + 1
+// rumbleTargetAt returns the rumbleTarget of game's disc (disc) or cartridge
+// at index i. A disc has the header-reported disc number the scanner stored.
+func rumbleTargetAt(game *storage.GameEntry, disc bool, i int) rumbleTarget {
+	t := rumbleTarget{Target: gamecheats.TargetAt(game, disc, i)}
+	if disc && i >= 0 && i < len(game.Discs) {
+		t.disc = game.Discs[i].Index + 1
 	}
 	return t
 }
@@ -63,11 +63,7 @@ func (gm *GameplayManager) loadRumbleRuleset(t rumbleTarget, mem coreif.Memory) 
 	if gm.rumbleFiles == nil {
 		return nil
 	}
-	var md content.GameMetadata
-	if gm.gameMetadata != nil {
-		md, _ = gm.gameMetadata(t.Key)
-	}
-	if !rumbleAllowed(metadata.ReleasesByCRC(md, t.CRC32, t.Disc)) {
+	if !rumbleAllowed(metadata.ReleasesByCRC(gm.metadataOf(t.Key), t.CRC32, t.Disc)) {
 		return nil
 	}
 	src, ok := content.ReadGameRumble(gm.rumbleFiles, t.Key)

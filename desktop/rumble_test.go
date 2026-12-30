@@ -35,23 +35,21 @@ func TestRumbleTarget(t *testing.T) {
 		Carts:  []storage.GameCart{{ID: "C-1", CRC32: "0000000c"}, {}},
 	}
 	tests := []struct {
-		name      string
-		disc      bool
-		discIndex int
-		cartIndex int
-		want      rumbleTarget
+		name  string
+		disc  bool
+		index int
+		want  rumbleTarget
 	}{
-		{"cartridge", false, 0, 0, rumbleTarget{Target: gamecheats.Target{Key: "mega-man-x4", ID: "C-1", CRC32: "0000000c"}}},
-		{"cartridge with no ID or CRC", false, 0, 1, rumbleTarget{Target: gamecheats.Target{Key: "mega-man-x4"}}},
-		{"first disc", true, 0, 0, rumbleTarget{Target: gamecheats.Target{Key: "mega-man-x4", ID: "T-1219H", CRC32: "0000000a", Disc: true}, disc: 1}},
-		{"second disc", true, 1, 0, rumbleTarget{Target: gamecheats.Target{Key: "mega-man-x4", ID: "T-1219H", CRC32: "0000000b", Disc: true}, disc: 2}},
-		{"disc out of range", true, 5, 0, rumbleTarget{Target: gamecheats.Target{Key: "mega-man-x4", Disc: true}}},
+		{"cartridge", false, 0, rumbleTarget{Target: gamecheats.Target{Key: "mega-man-x4", ID: "C-1", CRC32: "0000000c"}}},
+		{"cartridge with no ID or CRC", false, 1, rumbleTarget{Target: gamecheats.Target{Key: "mega-man-x4"}}},
+		{"first disc", true, 0, rumbleTarget{Target: gamecheats.Target{Key: "mega-man-x4", ID: "T-1219H", CRC32: "0000000a", Disc: true}, disc: 1}},
+		{"second disc", true, 1, rumbleTarget{Target: gamecheats.Target{Key: "mega-man-x4", ID: "T-1219H", CRC32: "0000000b", Disc: true}, disc: 2}},
+		{"disc out of range", true, 5, rumbleTarget{Target: gamecheats.Target{Key: "mega-man-x4", Disc: true}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			l := &gameLaunch{game: game, discIndex: tt.discIndex, cartIndex: tt.cartIndex}
-			if got := l.rumbleTarget(tt.disc); got != tt.want {
-				t.Errorf("rumbleTarget = %+v, want %+v", got, tt.want)
+			if got := rumbleTargetAt(game, tt.disc, tt.index); got != tt.want {
+				t.Errorf("rumbleTargetAt = %+v, want %+v", got, tt.want)
 			}
 		})
 	}

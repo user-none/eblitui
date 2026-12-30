@@ -6,6 +6,7 @@ package desktop
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io/fs"
 	"log"
 	"slices"
@@ -56,8 +57,17 @@ type GameplayManager struct {
 	audioPlayer     *AudioPlayer
 	framePacer      *framePacer
 	currentGame     *storage.GameEntry
-	disc            *romloader.Disc // open streaming disc (disc-based systems)
-	gameShaders     []string        // game shaders of the running game, its overrides applied
+	disc            coreif.DiscReader // open streaming disc (disc-based systems)
+	discDrive       coreif.DiscDrive  // the core's drive (disc-based systems)
+	gameShaders     []string          // game shaders of the running game, its overrides applied
+
+	// Changing the disc (changedisc.go). discOpening is the disc being
+	// opened, nil when there is none. discChanging is set while the core
+	// changes the disc; the emulation goroutine keeps it. discNotified is
+	// set while a notification for that is shown.
+	discOpening  *discOpening
+	discChanging atomic.Bool
+	discNotified bool
 
 	// The launch in progress, nil once the game runs or the launch has
 	// failed. Ebiten thread only.
@@ -212,7 +222,8 @@ func NewGameplayManager(
 				gm.Resume()
 			}
 		},
-		Reset: gm.reset,
+		Reset:      gm.reset,
+		ChangeDisc: gm.changeDisc,
 	}, pauseAchievements)
 
 	return gm
@@ -293,20 +304,25 @@ func (l *gameLaunch) romFile() string {
 	return l.game.Carts[l.cartIndex].File
 }
 
-// fileTarget returns the file the launch runs, for choosing its database
-// cheats and its rumble variant: its disc for a disc system, else its
-// cartridge
-func (l *gameLaunch) fileTarget(disc bool) gamecheats.Target {
+// fileIndex returns the index of the file the launch runs, in its game's
+// discs for a disc system, else in its cartridges
+func (l *gameLaunch) fileIndex(disc bool) int {
 	if disc {
-		return gamecheats.TargetAt(l.game, true, l.discIndex)
+		return l.discIndex
 	}
-	return gamecheats.TargetAt(l.game, false, l.cartIndex)
+	return l.cartIndex
 }
 
 // setStage stores the launch's own stage for the loading screen.
 func (l *gameLaunch) setStage(stage string) {
 	l.stage.Store(&coreif.Progress{Stage: stage})
 }
+
+// The core has no place for the content its SystemInfo says it takes
+var (
+	errNoDiscDrive     = errors.New("the core has no disc drive")
+	errNoCartridgeSlot = errors.New("the core has no cartridge slot")
+)
 
 // launchFailure is why a launch stopped: the message to show and the error
 // behind it, when there is one.
@@ -461,18 +477,26 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 	emu := l.emu
 	cfg := l.cfg
 
-	// Provide content: disc-based systems stream from disk via SetDisc;
-	// cartridge systems load the ROM bytes via SetRom.
+	// Provide content: disc-based systems stream from disk through the
+	// console's drive; cartridge systems load the ROM bytes into its slot.
 	if gm.systemInfo.Disc {
 		l.setStage("Opening disc")
+		drive, ok := emu.(coreif.DiscDrive)
+		if !ok {
+			return &launchFailure{"Failed to load disc", errNoDiscDrive}
+		}
 		disc, err := romloader.OpenDisc(l.game.Discs[l.discIndex].File)
 		if err != nil {
 			return &launchFailure{"Failed to load disc", err}
 		}
 		l.disc = disc
-		emu.SetDisc(disc)
+		drive.SetDisc(disc)
 	} else {
 		l.setStage("Loading ROM")
+		slot, ok := emu.(coreif.CartridgeSlot)
+		if !ok {
+			return &launchFailure{"Failed to load ROM", errNoCartridgeSlot}
+		}
 		data, _, err := romloader.Load(l.romFile(), gm.systemInfo.Extensions)
 		if err != nil {
 			return &launchFailure{"Failed to load ROM", err}
@@ -480,7 +504,7 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 		// The core owns what it is given and may patch it (ROM cheats), so
 		// it gets a copy and the achievements hash is of the file's ROM
 		l.romData = data
-		emu.SetRom(slices.Clone(data))
+		slot.SetRom(slices.Clone(data))
 	}
 
 	// Apply core options, with the game's overrides of the global settings
@@ -549,19 +573,12 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 	// Cheats are loaded before the emulator starts so ROM cheats are in
 	// place at power on; the engine for RAM cheats runs each frame and
 	// needs the emulator's memory
+	index := l.fileIndex(gm.systemInfo.Disc)
 	if _, ok := emu.(coreif.Memory); ok && gm.cheatSystem != 0 {
 		l.setStage("Loading cheats")
-		l.cheatEngine = gm.loadCheats(l, emu)
+		l.cheatEngine = gm.loadCheats(l.game, index, emu)
 	}
-
-	// What the pause menu shows for the game
-	if gm.cheatSystem != 0 {
-		l.pauseGame.Buttons, l.pauseGame.Passwords = gamecheats.GameCodes(l.fileTarget(gm.systemInfo.Disc), gm.cheatFiles)
-	}
-	if _, ok := emu.(coreif.SaveStater); ok {
-		l.pauseGame.SaveSlots = saveSlots
-	}
-	_, l.pauseGame.Reset = emu.(coreif.Resetter)
+	l.pauseGame = gm.pauseGameFor(l.game, index, emu)
 
 	// Starting the emulator and loading the game's achievements can be the
 	// longest steps, so each is skipped when the launch is no longer wanted.
@@ -587,10 +604,6 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 	}
 	// Saves are kept for the dump being run (storage.GameEntry.SaveLocation).
 	// Without a location, saving reports an error and nothing is loaded.
-	index := l.cartIndex
-	if gm.systemInfo.Disc {
-		index = l.discIndex
-	}
 	saveLoc, err := l.game.SaveLocation(gm.systemInfo.Disc, index)
 	if err != nil {
 		log.Printf("No save location for %s: %v", l.gameID, err)
@@ -632,9 +645,35 @@ func (gm *GameplayManager) prepareLaunch(l *gameLaunch) *launchFailure {
 	// intensity; it needs the emulator's memory
 	if mem, ok := emu.(coreif.Memory); ok && cfg.Input.RumbleEnabled() {
 		l.setStage("Loading rumble")
-		l.rumbleEngine = gm.loadRumbleRuleset(l.rumbleTarget(gm.systemInfo.Disc), mem)
+		l.rumbleEngine = gm.loadRumbleRuleset(rumbleTargetAt(l.game, gm.systemInfo.Disc, index), mem)
 	}
 	return nil
+}
+
+// metadataOf returns the metadata for a game key, empty when it has none
+func (gm *GameplayManager) metadataOf(key string) content.GameMetadata {
+	if gm.gameMetadata == nil {
+		return content.GameMetadata{}
+	}
+	md, _ := gm.gameMetadata(key)
+	return md
+}
+
+// pauseGameFor returns what the pause menu shows for the file at index of
+// game's discs or cartridges, running on emu
+func (gm *GameplayManager) pauseGameFor(game *storage.GameEntry, index int, emu coreif.Emulator) screens.PauseGame {
+	var p screens.PauseGame
+	if gm.cheatSystem != 0 {
+		p.Buttons, p.Passwords = gamecheats.GameCodes(gamecheats.TargetAt(game, gm.systemInfo.Disc, index), gm.cheatFiles)
+	}
+	if _, ok := emu.(coreif.SaveStater); ok {
+		p.SaveSlots = saveSlots
+	}
+	_, p.Reset = emu.(coreif.Resetter)
+	if gm.systemInfo.Disc {
+		p.Discs = gm.pauseDiscs(game, index)
+	}
+	return p
 }
 
 // stopRequested reports whether Exit has asked the launch to stop. Exit's
@@ -695,8 +734,9 @@ func (gm *GameplayManager) finishLaunch(l *gameLaunch) {
 
 	gm.emulator = emu
 	gm.currentGame = game
-	gm.disc = l.disc
 	if gm.systemInfo.Disc {
+		gm.disc = l.disc
+		gm.discDrive, _ = emu.(coreif.DiscDrive)
 		// Persist the chosen disc so it is remembered next launch.
 		gm.library.SetSelectedDisc(gameID, l.discIndex)
 		game.SelectedDisc = l.discIndex
@@ -894,10 +934,7 @@ func (gm *GameplayManager) emulationLoop(l *gameLaunch) {
 			gm.currentPAR(),
 		)
 
-		// Capture rewind state (only when not rewinding)
-		if gm.rewindBuffer != nil && gm.saveStater != nil {
-			gm.rewindBuffer.Capture(gm.saveStater)
-		}
+		gm.captureRewind()
 
 		// Periodic auto-save: serialize state and cache for Ebiten thread to write to disk
 		now := time.Now()
@@ -914,11 +951,40 @@ func (gm *GameplayManager) emulationLoop(l *gameLaunch) {
 	}
 }
 
+// captureRewind keeps discChanging up to date after a frame, which also sets
+// it for a loaded state made during a disc change, and captures a rewind state
+// unless the disc is being changed. Called from the emulation goroutine, which
+// is paused while rewinding.
+func (gm *GameplayManager) captureRewind() {
+	if gm.discDrive != nil {
+		gm.discChanging.Store(gm.discDrive.DiscChanging())
+	}
+	if gm.rewindBuffer != nil && gm.saveStater != nil && !gm.discChanging.Load() {
+		gm.rewindBuffer.Capture(gm.saveStater)
+	}
+}
+
+// rewindHold returns how long the rewind key counts as held, given how long it
+// was. While the disc is being changed it counts as released, which also ends
+// a rewind that has just begun.
+func (gm *GameplayManager) rewindHold(held int) int {
+	if gm.discChanging.Load() {
+		return 0
+	}
+	return held
+}
+
 // Update handles the gameplay update loop. Returns true if pause menu was opened.
 // This runs on the Ebiten thread - it polls input and manages UI state.
 // The emulator itself runs on a separate goroutine.
 func (gm *GameplayManager) Update() (pauseMenuOpened bool, err error) {
 	if gm.emulator == nil {
+		return false, nil
+	}
+
+	// The game stays paused while a disc is opened, and takes no input
+	if gm.discOpening != nil {
+		gm.pollDiscOpening()
 		return false, nil
 	}
 
@@ -969,6 +1035,8 @@ func (gm *GameplayManager) Update() (pauseMenuOpened bool, err error) {
 		return false, nil
 	}
 
+	gm.notifyDiscChange()
+
 	// Fire pending rumble output (must be on Ebiten thread)
 	gm.pendingRumbleMu.Lock()
 	motorStates := gm.pendingMotor
@@ -1003,7 +1071,7 @@ func (gm *GameplayManager) Update() (pauseMenuOpened bool, err error) {
 
 	// Check rewind input (R key)
 	if gm.rewindBuffer != nil {
-		holdDuration := inpututil.KeyPressDuration(ebiten.KeyR)
+		holdDuration := gm.rewindHold(inpututil.KeyPressDuration(ebiten.KeyR))
 		if holdDuration > 0 {
 			items := rewindItemsForHoldDuration(holdDuration)
 			if items > 0 {
@@ -1130,6 +1198,7 @@ func (gm *GameplayManager) Exit(saveResume bool) {
 	if gm.emulator == nil {
 		return
 	}
+	gm.stopDiscOpening()
 
 	// Stop emulation goroutine and wait for it to exit. The audio player is
 	// closed before waiting because the goroutine may be blocked in ring.Write
@@ -1196,6 +1265,9 @@ func (gm *GameplayManager) Exit(saveResume bool) {
 		gm.disc.Close()
 		gm.disc = nil
 	}
+	gm.discDrive = nil
+	gm.discChanging.Store(false)
+	gm.discNotified = false
 
 	// Clear emulator and optional interfaces
 	gm.emulator = nil

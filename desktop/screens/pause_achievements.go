@@ -49,14 +49,7 @@ func (s *PauseScreen) buildAchievements(open, width int) widget.PreferredSizeLoc
 		rows.AddChild(s.buildAchievementRow(ach, widgets.PageRowWidth(width)))
 	}
 
-	page := widget.NewContainer(widget.ContainerOpts.Layout(widget.NewGridLayout(
-		widget.GridLayoutOpts.Columns(1),
-		widget.GridLayoutOpts.Spacing(0, style.DefaultSpacing),
-		widget.GridLayoutOpts.Stretch([]bool{true}, []bool{false, true}),
-	)))
-	page.AddChild(header)
-	page.AddChild(s.list(open, rows))
-	return page
+	return pageUnder(header, s.list(open, rows))
 }
 
 // achievementSummary returns the line counting the achievements of list

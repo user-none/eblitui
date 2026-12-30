@@ -119,6 +119,7 @@ func (m *PauseMenu) navigate(nav UINavigation) {
 		default:
 			if next := m.screen.FindFocusInDirection(focused, nav.Direction); next != nil {
 				m.ui.SetFocusedWidget(next)
+				m.screen.EnsureFocusedVisible(next)
 			}
 		}
 	}

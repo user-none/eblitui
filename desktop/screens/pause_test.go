@@ -116,6 +116,7 @@ func TestPauseTabsShown(t *testing.T) {
 		{"everything", ach, full, []string{game, states, achievements, cheats}},
 		{"nothing", nil, PauseGame{}, []string{game}},
 		{"no achievements in the game", &fakeAchievements{}, PauseGame{SaveSlots: 10}, []string{game, states}},
+		{"other discs", nil, PauseGame{Discs: []PauseDisc{{Index: 1}}}, []string{game, "pause-tab-discs"}},
 		{"only passwords", nil, PauseGame{Passwords: full.Passwords}, []string{game, cheats}},
 		{"only button codes", nil, PauseGame{Buttons: full.Buttons}, []string{game, cheats}},
 	}
