@@ -79,7 +79,7 @@ type SystemInfo struct {
 	CoreVersion      string
 	SerializeSize    int
 	BigEndianMemory  bool // true for big-endian CPUs (e.g. 68K)
-	Disc             bool // true if content is a disc image (use SetDisc)
+	Disc             bool // true if content is a disc image (see DiscDrive), false for a cartridge (see CartridgeSlot)
 	BIOSOptions      []BIOSOption
 	Analog           AnalogInfo // analog input the core accepts; zero for none
 }
@@ -96,6 +96,7 @@ type CoreFactory interface {
 	SystemInfo() SystemInfo
 
 	// CreateEmulator creates a new emulator instance. Content is provided
-	// afterwards via Emulator.SetRom (cartridge) or Emulator.SetDisc (disc).
+	// afterwards via CartridgeSlot.SetRom or DiscDrive.SetDisc, which the
+	// emulator also implements, by SystemInfo.Disc.
 	CreateEmulator() Emulator
 }

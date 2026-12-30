@@ -60,3 +60,25 @@ type DiscIdentifier interface {
 	// can be read.
 	DiscInfo(disc DiscReader) (info DiscInfo, ok bool)
 }
+
+// DiscDrive is the console's disc drive. A core whose SystemInfo.Disc is
+// true implements it on its emulator. A core without a drive does not.
+type DiscDrive interface {
+	// SetDisc puts in the disc the game starts from. It is called after
+	// CreateEmulator and before Start.
+	SetDisc(disc DiscReader)
+
+	// ChangeDisc swaps the disc in the drive as the user does on the
+	// console. The game keeps running and sees the change. It is called
+	// between RunFrame calls, after Start.
+	//
+	// On success the core no longer uses the reader it had, and the caller
+	// closes that one. On an error the old disc stays in, and the caller
+	// closes disc.
+	ChangeDisc(disc DiscReader) error
+
+	// DiscChanging reports whether a change is still in progress: the game
+	// cannot read the new disc yet. It is true when ChangeDisc returns and
+	// ends as frames run. It is called between RunFrame calls.
+	DiscChanging() bool
+}

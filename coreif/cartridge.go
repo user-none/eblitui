@@ -20,3 +20,13 @@ type CartridgeIdentifier interface {
 	// when it can be read.
 	CartridgeInfo(rom []byte) (info CartridgeInfo, ok bool)
 }
+
+// CartridgeSlot is the console's cartridge slot. A core whose
+// SystemInfo.Disc is false implements it on its emulator.
+type CartridgeSlot interface {
+	// SetRom provides the cartridge ROM data. It is called after
+	// CreateEmulator and before Start. The core owns data from then on and
+	// may change it (see GameROM). The caller keeps its own copy if it
+	// needs the original.
+	SetRom(data []byte)
+}

@@ -28,8 +28,8 @@ instances.
 - `SystemInfo() SystemInfo` - Returns system metadata used by the UI to
   configure screens, input mapping, settings menus, and data paths.
 - `CreateEmulator() Emulator` - Creates a new emulator instance.
-  Content is provided afterwards via `Emulator.SetRom` (cartridge) or
-  `Emulator.SetDisc` (disc). Video standard detection is handled internally
+  Content is provided afterwards via `CartridgeSlot.SetRom` (cartridge) or
+  `DiscDrive.SetDisc` (disc). Video standard detection is handled internally
   by the core.
 
 ### Emulator (required)
@@ -48,9 +48,33 @@ manage region and timing.
 | `SetInput(player int, buttons uint32)` | Set controller state as a button bitmask |
 | `GetTiming() Timing` | FPS and scanline count for the current region |
 | `SetOption(key string, value string)` | Apply a core option change by key |
-| `SetRom(data []byte)` | Provide cartridge ROM data; the core owns the slice and may change it (disc cores ignore) |
-| `SetDisc(disc DiscReader)` | Provide a streaming disc reader (cartridge cores ignore) |
 | `SetBIOS(key string, data []byte) error` | Provide BIOS data; returns an error if invalid for the key |
+
+### DiscDrive (disc cores)
+
+The console's disc drive. A core whose `SystemInfo.Disc` is true implements
+it on its emulator, and a core without a drive does not. The UI does not
+launch a disc on a core without it.
+
+- `SetDisc(disc DiscReader)` - Put in the disc the game starts from. Called
+  after `CreateEmulator` and before `Start`.
+- `ChangeDisc(disc DiscReader) error` - Swap the disc in the drive as the
+  user does on the console. The game keeps running and sees the change.
+  Called between `RunFrame` calls, after `Start`. On success the caller
+  closes the old reader. On an error the old disc stays in and the caller
+  closes the new one.
+- `DiscChanging() bool` - Whether a change is still in progress and the game
+  cannot read the new disc yet. It is true when `ChangeDisc` returns and ends
+  as frames run. Called between `RunFrame` calls.
+
+### CartridgeSlot (cartridge cores)
+
+The console's cartridge slot. A core whose `SystemInfo.Disc` is false
+implements it on its emulator.
+
+- `SetRom(data []byte)` - Provide the cartridge ROM data. Called after
+  `CreateEmulator` and before `Start`. The core owns the slice and may change
+  it.
 
 ### AspectProvider (optional)
 
@@ -194,7 +218,7 @@ Native bus address based access to the loaded game ROM: the ROM
 counterpart of `Memory`, used for cheats that change ROM such as Game
 Genie codes. Writes change the ROM image the core runs from and last
 until the game is closed; they are not part of save states. The UI makes
-ROM writes after `SetRom` and before `Start`, so a core can finish
+ROM writes after `CartridgeSlot.SetRom` and before `Start`, so a core can finish
 anything that reads ROM at power on (such as reset vectors) in `Start`.
 
 - `ReadROM(addr uint32, buf []byte) uint32` - Read from a cartridge ROM
@@ -206,7 +230,7 @@ anything that reads ROM at power on (such as reset vectors) in `Start`.
 
 ### DiscReader
 
-A streaming reader over a CD/disc image, passed to `Emulator.SetDisc` for
+A streaming reader over a CD/disc image, passed to `DiscDrive` by
 disc-based cores. Every signature uses only stdlib types, so a concrete
 reader satisfies it structurally without importing this package.
 
@@ -318,7 +342,7 @@ separately.
 | `CoreOptions` | `[]CoreOption` | Configurable core settings |
 | `CoreName` | `string` | Core implementation name |
 | `CoreVersion` | `string` | Core version string |
-| `Disc` | `bool` | True if content is a disc image (provided via `SetDisc`) |
+| `Disc` | `bool` | True if content is a disc image (provided via `DiscDrive`), false for a cartridge (`CartridgeSlot`) |
 | `Analog` | `AnalogInfo` | Analog input the core accepts: `Sticks` (0-2) and `Triggers` (button bit IDs that also carry an analog value, at most `MaxAnalogTriggers`). Zero for none |
 
 ## Implementing a Core

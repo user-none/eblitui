@@ -33,16 +33,6 @@ type Emulator interface {
 	// SetOption applies a core option change identified by key.
 	SetOption(key string, value string)
 
-	// SetRom provides cartridge ROM data. Called after CreateEmulator and
-	// before Start(). The core owns data from then on and may change it
-	// (see GameROM); the caller keeps its own copy if it needs the original.
-	// Disc-based cores ignore this and receive content via SetDisc instead.
-	SetRom(data []byte)
-
-	// SetDisc provides a streaming disc reader for disc-based cores. Called
-	// after CreateEmulator and before Start(). Cartridge cores ignore this.
-	SetDisc(disc DiscReader)
-
 	// SetBIOS provides BIOS data for the given key. Called after
 	// CreateEmulator and before Start(). Cores without BIOS ignore this.
 	// Returns an error if the data is invalid for the given key.
@@ -179,7 +169,7 @@ type Memory interface {
 // It is the ROM counterpart of Memory, used for cheats that change ROM
 // such as Game Genie codes. Writes change the ROM image the core runs from
 // and last until the game is closed; they are not part of save states.
-// ROM writes are made after SetRom and before Start, so a core can finish
+// ROM writes are made after CartridgeSlot.SetRom and before Start, so a core can finish
 // anything that reads ROM at power on (such as reset vectors) in Start.
 type GameROM interface {
 	// ReadROM reads from a cartridge ROM bus address into buf and returns
